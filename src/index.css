@@ -34,6 +34,9 @@
   font-size: 0.9rem;
   line-height: 1.65;
   color: #e2e8f0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 .study-prose h1,
 .study-prose h2,
@@ -51,6 +54,22 @@
 }
 .study-prose p:last-child {
   margin-bottom: 0;
+}
+.study-prose a {
+  color: #818cf8;
+  text-decoration: underline;
+  text-decoration-color: rgba(129, 140, 248, 0.45);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.study-prose a:hover {
+  color: #a5b4fc;
+  text-decoration-color: rgba(165, 180, 252, 0.85);
+}
+.study-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  margin: 0.85rem 0;
 }
 .study-prose ul,
 .study-prose ol {
@@ -76,6 +95,7 @@
   padding: 0.12em 0.35em;
   border-radius: 0.3rem;
   font-size: 0.84em;
+  overflow-wrap: anywhere;
 }
 .study-prose pre {
   background: #0b1120;
@@ -83,16 +103,99 @@
   border-radius: 0.65rem;
   padding: 0.8rem;
   overflow-x: auto;
+  max-width: 100%;
   margin: 0.7rem 0;
   font-size: 0.8rem;
+  white-space: pre;
+}
+.study-prose pre code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Cascadia Code', monospace;
+  white-space: pre;
 }
 .study-prose strong {
   color: #f8fafc;
 }
+.study-prose img,
+.study-prose svg:not(.katex svg) {
+  max-width: 100%;
+  height: auto;
+}
 .study-prose .katex-display {
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.35rem 0;
+  padding: 0.45rem 0;
+}
+
+/* Markdown tables inside tutor responses */
+.study-prose .study-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 0.65rem;
+  background: rgba(2, 6, 23, 0.55);
+}
+.study-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.study-prose thead {
+  background: rgba(30, 41, 59, 0.92);
+}
+.study-prose th {
+  padding: 0.5rem 0.7rem;
+  text-align: left;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+}
+.study-prose td {
+  padding: 0.5rem 0.7rem;
+  vertical-align: top;
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-right: 1px solid rgba(148, 163, 184, 0.1);
+  overflow-wrap: break-word;
+}
+.study-prose th:last-child,
+.study-prose td:last-child {
+  border-right: none;
+}
+.study-prose tbody tr:last-child td {
+  border-bottom: none;
+}
+.study-prose tbody tr:nth-child(even) {
+  background: rgba(15, 23, 42, 0.45);
+}
+.study-prose tbody tr:hover {
+  background: rgba(51, 65, 85, 0.32);
+}
+.study-prose th[align='center'],
+.study-prose td[align='center'] {
+  text-align: center;
+}
+.study-prose th[align='right'],
+.study-prose td[align='right'] {
+  text-align: right;
+}
+.study-prose .study-col-compact {
+  white-space: nowrap;
+}
+.study-prose .study-col-med {
+  min-width: 8rem;
+}
+.study-prose .study-col-wide {
+  min-width: 11.5rem;
+  max-width: 22rem;
+}
+.study-prose td .katex,
+.study-prose th .katex {
+  font-size: 0.95em;
 }
 
 /* Quiz text: inherit surrounding size/color, code blocks look like an editor */

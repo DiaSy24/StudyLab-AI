@@ -462,7 +462,7 @@ export const QuickChatPopover: React.FC<QuickChatPopoverProps> = ({
             <div
               ref={scrollContainerRef}
               onScroll={handleFeedScroll}
-              className="h-full space-y-3.5 overflow-y-auto px-3.5 py-3.5 [overflow-anchor:none]"
+              className="h-full space-y-3.5 overflow-x-hidden overflow-y-auto px-3.5 py-3.5 [overflow-anchor:none]"
             >
               {messages.length === 0 && !isBusy && (
                 <div className="rounded-2xl border border-amber-500/20 bg-slate-900/70 p-4 text-center">
@@ -495,7 +495,7 @@ export const QuickChatPopover: React.FC<QuickChatPopoverProps> = ({
                       <span className="tabular-nums text-slate-500">• {elapsedSeconds} sn</span>
                     )}
                   </div>
-                  <div className="w-[92%] rounded-2xl border border-amber-500/30 bg-slate-900/95 px-3.5 py-2.5">
+                  <div className="w-[92%] min-w-0 rounded-2xl border border-amber-500/30 bg-slate-900/95 px-3.5 py-2.5">
                     {streamingText ? (
                       <div
                         className="study-prose text-xs"

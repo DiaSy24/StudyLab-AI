@@ -1017,7 +1017,7 @@ export const TutorChatPanel: React.FC<TutorChatPanelProps> = ({
           ref={scrollContainerRef}
           onScroll={handleFeedScroll}
           onClick={handleFeedClick}
-          className={`min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 [overflow-anchor:none] ${
+          className={`min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 py-4 [overflow-anchor:none] ${
             pageSync && focusActive ? 'page-sync-on' : ''
           }`}
         >
@@ -1054,7 +1054,7 @@ export const TutorChatPanel: React.FC<TutorChatPanelProps> = ({
                 <span className="tabular-nums text-slate-500">• {elapsedSeconds} sn</span>
               )}
             </div>
-            <div className="w-[92%] rounded-2xl border border-indigo-500/30 bg-slate-900/90 px-3.5 py-2.5">
+            <div className="w-[92%] min-w-0 rounded-2xl border border-indigo-500/30 bg-slate-900/90 px-3.5 py-2.5">
               {streamingText ? (
                 <StudyMarkdownBody
                   markdown={streamingText}

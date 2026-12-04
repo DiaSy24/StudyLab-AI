@@ -1,6 +1,22 @@
 import hljs from 'highlight.js';
 import katex from 'katex';
-import { Marked } from 'marked';
+import { Marked, type Tokens } from 'marked';
+
+function visibleCellLength(raw: string): number {
+  const plain = raw
+    .replace(/@@MATH_BLOCK_\d+@@/g, '0'.repeat(16))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`~]/g, '')
+    .trim();
+  return plain.length;
+}
+
+function columnSizeClass(maxLen: number, hasMath: boolean): string {
+  if (hasMath && maxLen > 18) return 'study-col-wide';
+  if (maxLen > 32) return 'study-col-wide';
+  if (maxLen > 14) return 'study-col-med';
+  return 'study-col-compact';
+}
 
 const marked = new Marked({
   gfm: true,
@@ -13,6 +29,54 @@ marked.use({
       const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext';
       const highlighted = hljs.highlight(text, { language }).value;
       return `<pre><code class="hljs language-${language}">${highlighted}</code></pre>`;
+    },
+    table(token: Tokens.Table) {
+      const colCount = Math.max(
+        token.header.length,
+        ...token.rows.map((row) => row.length),
+      );
+      const colClasses: string[] = [];
+
+      for (let colIdx = 0; colIdx < colCount; colIdx++) {
+        let maxLen = 0;
+        let hasMath = false;
+
+        const headerCell = token.header[colIdx];
+        if (headerCell) {
+          if (/@@MATH_BLOCK_\d+@@/.test(headerCell.text)) hasMath = true;
+          maxLen = Math.max(maxLen, visibleCellLength(headerCell.text));
+        }
+
+        for (const row of token.rows) {
+          const cell = row[colIdx];
+          if (!cell) continue;
+          if (/@@MATH_BLOCK_\d+@@/.test(cell.text)) hasMath = true;
+          maxLen = Math.max(maxLen, visibleCellLength(cell.text));
+        }
+
+        colClasses.push(columnSizeClass(maxLen, hasMath));
+      }
+
+      const renderCell = (cell: Tokens.TableCell, colIdx: number, tag: 'th' | 'td'): string => {
+        const content = this.parser.parseInline(cell.tokens);
+        const align = cell.align ?? token.align[colIdx];
+        const alignAttr = align ? ` align="${align}"` : '';
+        const cls = colClasses[colIdx] ?? 'study-col-compact';
+        return `<${tag} class="${cls}"${alignAttr}>${content}</${tag}>`;
+      };
+
+      const headerCells = token.header
+        .map((cell, idx) => renderCell(cell, idx, 'th'))
+        .join('');
+      const bodyRows = token.rows
+        .map(
+          (row) =>
+            `<tr>${row.map((cell, idx) => renderCell(cell, idx, 'td')).join('')}</tr>`,
+        )
+        .join('');
+
+      const tbody = bodyRows ? `<tbody>${bodyRows}</tbody>` : '';
+      return `<div class="study-table-wrap"><table><thead><tr>${headerCells}</tr></thead>${tbody}</table></div>\n`;
     },
   },
 });

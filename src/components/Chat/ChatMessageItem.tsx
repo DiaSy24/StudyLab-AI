@@ -74,7 +74,7 @@ export const StudyMarkdownBody: React.FC<{
     return (
       <div className={className}>
         {parts.preambleHtml && (
-          <div className="page-preamble" dangerouslySetInnerHTML={{ __html: parts.preambleHtml }} />
+          <div className="page-preamble min-w-0" dangerouslySetInnerHTML={{ __html: parts.preambleHtml }} />
         )}
         {parts.sections.map((sec, idx) => {
           const resolved =
@@ -88,7 +88,7 @@ export const StudyMarkdownBody: React.FC<{
           return (
             <div
               key={`${sec.from}-${sec.to}-${idx}`}
-              className="page-section"
+              className="page-section min-w-0"
               data-page-from={sec.from}
               data-page-to={sec.to}
               data-resource-id={resolved?.id || ''}
@@ -115,7 +115,7 @@ export const StudyMarkdownBody: React.FC<{
                     <span className="truncate">{displayLabel}</span>
                   </span>
                 ))}
-              <div dangerouslySetInnerHTML={{ __html: sec.html }} />
+              <div className="min-w-0" dangerouslySetInnerHTML={{ __html: sec.html }} />
             </div>
           );
         })}
@@ -177,7 +177,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
         </div>
 
         <div
-          className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
+          className={`max-w-[92%] min-w-0 rounded-2xl px-3.5 py-2.5 shadow-sm ${
             isUser
               ? isQuick
                 ? 'bg-gradient-to-br from-amber-600/90 to-indigo-600/90 text-white'
