@@ -70,6 +70,7 @@ export class WorkspaceStore {
   async updatePreferences(patch: {
     lastModel?: string | null;
     lastQuickModel?: string | null;
+    lastGameModel?: string | null;
   }): Promise<UserPreferences> {
     const existing = await this.getPreferences();
     const next: UserPreferences = { ...existing };
@@ -78,6 +79,9 @@ export class WorkspaceStore {
     }
     if ('lastQuickModel' in patch) {
       next.lastQuickModel = patch.lastQuickModel || undefined;
+    }
+    if ('lastGameModel' in patch) {
+      next.lastGameModel = patch.lastGameModel || undefined;
     }
     await writeJsonAtomic(this.prefsFile, next);
     return next;
@@ -108,6 +112,7 @@ export class WorkspaceStore {
       fs.mkdir(path.join(dir, 'annotations'), { recursive: true }),
       fs.mkdir(path.join(dir, 'artifacts'), { recursive: true }),
       fs.mkdir(path.join(dir, 'sessions'), { recursive: true }),
+      fs.mkdir(path.join(dir, 'game', 'versions'), { recursive: true }),
     ]);
     return dir;
   }
@@ -325,6 +330,7 @@ export class WorkspaceStore {
     studyMode?: StudyMode;
     model?: string | null;
     quickModel?: string | null;
+    gameModel?: string | null;
     examLanguage?: Workspace['examLanguage'];
   }): Promise<Workspace> {
     const now = new Date().toISOString();
@@ -334,6 +340,8 @@ export class WorkspaceStore {
       input.model !== undefined ? input.model || undefined : prefs.lastModel;
     const resolvedQuickModel =
       input.quickModel !== undefined ? input.quickModel || undefined : prefs.lastQuickModel;
+    const resolvedGameModel =
+      input.gameModel !== undefined ? input.gameModel || undefined : prefs.lastGameModel;
 
     const workspace: Workspace = {
       id,
@@ -344,6 +352,7 @@ export class WorkspaceStore {
       studyMode: input.studyMode || 'visual',
       model: resolvedModel,
       quickModel: resolvedQuickModel,
+      gameModel: resolvedGameModel,
       examLanguage: input.examLanguage,
       createdAt: now,
       updatedAt: now,
@@ -378,15 +387,17 @@ export class WorkspaceStore {
           | 'studyMode'
           | 'model'
           | 'quickModel'
+          | 'gameModel'
           | 'examLanguage'
           | 'agyConversationId'
           | 'activeSessionId'
           | 'activeQuickSessionId'
         >,
-        'model' | 'quickModel'
+        'model' | 'quickModel' | 'gameModel'
       > & {
         model?: string | null;
         quickModel?: string | null;
+        gameModel?: string | null;
       }
     >,
   ): Promise<Workspace | null> {
@@ -402,6 +413,9 @@ export class WorkspaceStore {
     if ('quickModel' in patch) {
       normalized.quickModel = patch.quickModel || undefined;
     }
+    if ('gameModel' in patch) {
+      normalized.gameModel = patch.gameModel || undefined;
+    }
 
     const updated: Workspace = {
       ...existing,
@@ -411,10 +425,11 @@ export class WorkspaceStore {
     const dir = this.getWorkspaceDir(workspaceId);
     await writeJsonAtomic(path.join(dir, 'workspace.json'), updated);
 
-    if ('model' in patch || 'quickModel' in patch) {
+    if ('model' in patch || 'quickModel' in patch || 'gameModel' in patch) {
       await this.updatePreferences({
         ...('model' in patch ? { lastModel: patch.model ?? null } : {}),
         ...('quickModel' in patch ? { lastQuickModel: patch.quickModel ?? null } : {}),
+        ...('gameModel' in patch ? { lastGameModel: patch.gameModel ?? null } : {}),
       });
     }
 

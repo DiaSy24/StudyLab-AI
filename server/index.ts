@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { createChatRouter } from './routes/chat.js';
+import { createGameRouter } from './routes/game.js';
 import { createWorkspacesRouter } from './routes/workspaces.js';
+import type { FreshGameAgentRunner } from './services/gameOrchestrator.js';
 import { browseDirectory, requireLocalOrigin } from './services/localFiles.js';
 import { WorkspaceStore } from './services/workspaceStore.js';
 
@@ -20,6 +22,8 @@ export interface CreateAppOptions {
   distDir?: string;
   /** Serve built frontend static files (defaults to `true` when `distDir` is provided or NODE_ENV=production). */
   serveFrontend?: boolean;
+  /** Optional injectable agent runner for deterministic Game Mode tests. */
+  gameAgentRunner?: FreshGameAgentRunner;
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{
@@ -67,6 +71,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
     vendorCors,
     express.static(resolveVendorDir('katex', ['katex', 'dist'])),
   );
+  const gameSdkDistDir = path.join(distDir, 'vendor', 'studylab-game');
+  const gameSdkPublicDir = path.join(PROJECT_ROOT, 'public', 'vendor', 'studylab-game');
+  app.use(
+    '/vendor/studylab-game',
+    vendorCors,
+    express.static(fsSync.existsSync(gameSdkDistDir) ? gameSdkDistDir : gameSdkPublicDir),
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'studylab-ai' });
@@ -97,6 +108,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
 
   app.use('/api/workspaces', createWorkspacesRouter(store));
   app.use('/api', createChatRouter(store));
+  app.use('/api', createGameRouter(store, { runAgent: options.gameAgentRunner }).router);
 
   // Serve built frontend in Electron / production mode
   if (shouldServeFrontend && fsSync.existsSync(distDir)) {

@@ -5,6 +5,13 @@ import type {
   ChatChannel,
   ChatMessage,
   ChatSession,
+  GameActiveJobSnapshot,
+  GameCheckpointState,
+  GameEvaluationRecord,
+  GameFetchResponse,
+  GameJobMode,
+  GameProjectState,
+  GameTelemetryEvent,
   LinkedTreeEntry,
   LocalBrowseResult,
   StudyArtifact,
@@ -100,6 +107,80 @@ async function consumeSseStream(res: Response, handlers: ChatStreamHandlers): Pr
           }
         } catch {
           // ignore malformed event chunk
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return;
+    }
+    throw err;
+  }
+}
+
+export interface GameStreamHandlers {
+  onSnapshot?: (snap: GameActiveJobSnapshot) => void;
+  onStatus?: (data: { jobId?: string; mode?: GameJobMode; message: string }) => void;
+  onSync?: () => void;
+  onDone?: (data: {
+    jobId?: string;
+    mode?: GameJobMode;
+    game: GameProjectState;
+    html: string;
+    evaluation: GameEvaluationRecord | null;
+    warnings?: string[];
+  }) => void;
+  onError?: (error: string) => void;
+}
+
+async function consumeGameSseStream(res: Response, handlers: GameStreamHandlers): Promise<void> {
+  const reader = res.body?.getReader();
+  if (!reader) {
+    handlers.onError?.('Oyun akış okuyucusu başlatılamadı.');
+    return;
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split('\n\n');
+      buffer = chunks.pop() ?? '';
+
+      for (const chunk of chunks) {
+        const lines = chunk.split('\n');
+        let eventName = 'message';
+        let dataStr = '';
+
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataStr += line.slice(5).trim();
+          }
+        }
+
+        if (!dataStr) continue;
+        try {
+          const data = JSON.parse(dataStr);
+          if (eventName === 'snapshot') {
+            handlers.onSnapshot?.(data as GameActiveJobSnapshot);
+          } else if (eventName === 'status' && data.message) {
+            handlers.onStatus?.(data);
+          } else if (eventName === 'sync') {
+            handlers.onSync?.();
+          } else if (eventName === 'done') {
+            handlers.onDone?.(data);
+          } else if (eventName === 'error') {
+            handlers.onError?.(data.error || 'Oyun ajanında hata oluştu.');
+          }
+        } catch {
+          // ignore malformed chunk
         }
       }
     }
@@ -231,6 +312,7 @@ export const api = {
     studyMode?: StudyMode;
     model?: string;
     quickModel?: string;
+    gameModel?: string;
   }): Promise<WorkspaceDetail> {
     return jsonFetch('/api/workspaces', {
       method: 'POST',
@@ -245,12 +327,21 @@ export const api = {
       Omit<
         Pick<
           Workspace,
-          'title' | 'subject' | 'color' | 'icon' | 'studyMode' | 'model' | 'quickModel' | 'examLanguage'
+          | 'title'
+          | 'subject'
+          | 'color'
+          | 'icon'
+          | 'studyMode'
+          | 'model'
+          | 'quickModel'
+          | 'gameModel'
+          | 'examLanguage'
         >,
-        'model' | 'quickModel'
+        'model' | 'quickModel' | 'gameModel'
       > & {
         model?: string | null;
         quickModel?: string | null;
+        gameModel?: string | null;
       }
     >,
   ): Promise<{ workspace: Workspace }> {
@@ -517,6 +608,188 @@ export const api = {
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       handlers.onError?.(err instanceof Error ? err.message : 'Devam eden akışa bağlanılamadı.');
+    }
+  },
+
+  // --- 3D Adaptive Game Mode API ---
+  getGame(workspaceId: string): Promise<GameFetchResponse> {
+    return jsonFetch<GameFetchResponse>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/game`,
+    );
+  },
+
+  sendGameTelemetry(
+    workspaceId: string,
+    payload: {
+      playtimeDeltaSeconds?: number;
+      completedStageIds?: string[];
+      checkpoint?: Partial<GameCheckpointState>;
+      events?: Array<
+        Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+      >;
+    },
+  ): Promise<{ game: GameProjectState }> {
+    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  abortGameJob(workspaceId: string): Promise<{ aborted: boolean }> {
+    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/abort`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+  },
+
+  rollbackGame(
+    workspaceId: string,
+    version: number,
+  ): Promise<{ game: GameProjectState; html: string | null }> {
+    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version }),
+    });
+  },
+
+  resetGame(workspaceId: string): Promise<{ ok: boolean }> {
+    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game`, {
+      method: 'DELETE',
+    });
+  },
+
+  async generateGame(
+    workspaceId: string,
+    payload: { model?: string | null; selectedResourceIds?: string[] },
+    handlers: GameStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/generate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal,
+        },
+      );
+      if (!res.ok) {
+        let msg = `Oyun üretimi başlatılamadı (${res.status})`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {
+          // ignore
+        }
+        handlers.onError?.(msg);
+        return;
+      }
+      await consumeGameSseStream(res, handlers);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handlers.onError?.(err instanceof Error ? err.message : 'Oyun üretim akışı kesildi.');
+    }
+  },
+
+  async evolveGame(
+    workspaceId: string,
+    payload: {
+      model?: string | null;
+      selectedResourceIds?: string[];
+      reason?: string;
+      checkpoint?: Partial<GameCheckpointState>;
+      playtimeDeltaSeconds?: number;
+      events?: Array<
+        Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+      >;
+    },
+    handlers: GameStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/evolve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal,
+        },
+      );
+      if (!res.ok) {
+        let msg = `Oyun geliştirme başlatılamadı (${res.status})`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {
+          // ignore
+        }
+        handlers.onError?.(msg);
+        return;
+      }
+      await consumeGameSseStream(res, handlers);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handlers.onError?.(err instanceof Error ? err.message : 'Oyun geliştirme akışı kesildi.');
+    }
+  },
+
+  async repairGame(
+    workspaceId: string,
+    payload: { runtimeError: string; model?: string | null },
+    handlers: GameStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/repair`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal,
+        },
+      );
+      if (!res.ok) {
+        let msg = `Oyun onarımı başlatılamadı (${res.status})`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {
+          // ignore
+        }
+        handlers.onError?.(msg);
+        return;
+      }
+      await consumeGameSseStream(res, handlers);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handlers.onError?.(err instanceof Error ? err.message : 'Oyun onarım akışı kesildi.');
+    }
+  },
+
+  async attachGameStream(
+    workspaceId: string,
+    handlers: GameStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/stream`,
+        {
+          method: 'GET',
+          headers: { Accept: 'text/event-stream' },
+          signal,
+        },
+      );
+      if (!res.ok) return;
+      await consumeGameSseStream(res, handlers);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      handlers.onError?.(err instanceof Error ? err.message : 'Oyun akışına bağlanılamadı.');
     }
   },
 };

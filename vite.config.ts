@@ -30,6 +30,10 @@ function copyVendorAssetsPlugin(): Plugin {
           path.resolve(__dirname, 'node_modules', 'katex', 'dist'),
           path.join(distVendor, 'katex'),
         ],
+        [
+          path.resolve(__dirname, 'public', 'vendor', 'studylab-game'),
+          path.join(distVendor, 'studylab-game'),
+        ],
       ];
 
       await Promise.all(

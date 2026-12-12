@@ -35,6 +35,7 @@ const createWorkspaceSchema = z.object({
   studyMode: z.enum(['visual', 'socratic', 'exam']).optional(),
   model: z.string().max(120).nullable().optional(),
   quickModel: z.string().max(120).nullable().optional(),
+  gameModel: z.string().max(120).nullable().optional(),
   examLanguage: z.enum(['auto', 'en', 'tr']).optional(),
 });
 

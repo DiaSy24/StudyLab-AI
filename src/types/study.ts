@@ -27,6 +27,8 @@ export interface Workspace {
   model?: string;
   /** Separate AI model for Hızlı Chat (Quick Chat). */
   quickModel?: string;
+  /** Separate AI model for 3D Oyun Modu (Game Mode). */
+  gameModel?: string;
   /** Language for questions, quizzes and exam practice (chat itself stays Turkish). */
   examLanguage?: ExamLanguage;
   agyConversationId?: string;
@@ -218,6 +220,7 @@ export interface AgyModelInfo {
 export interface UserPreferences {
   lastModel?: string;
   lastQuickModel?: string;
+  lastGameModel?: string;
 }
 
 export type AgySetupState = 'ready' | 'not_installed' | 'auth_required' | 'error';
@@ -259,4 +262,128 @@ export interface WorkspaceDetail {
   activeTurn?: ActiveTurnSnapshot | null;
   activeQuickTurn?: ActiveTurnSnapshot | null;
   activeTurnSessionIds?: string[];
+}
+
+// --- 3D First-Person Adaptive Game Mode ---
+
+export type GameStatus = 'idle' | 'generating' | 'ready' | 'evolving' | 'error';
+
+export type GameEnvironmentType = 'indoor' | 'outdoor' | 'hybrid';
+
+export type GameJobMode = 'generate' | 'evolve' | 'repair';
+
+export interface GameStageInfo {
+  id: string;
+  title: string;
+  concept: string;
+  difficulty: number;
+  objective: string;
+  completed: boolean;
+  completedAt?: string;
+}
+
+export interface GameCheckpointState {
+  playerPosition: [number, number, number];
+  playerYaw: number;
+  playerPitch: number;
+  completedStageIds: string[];
+  inventory: string[];
+  score: number;
+  customState: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface GameTelemetryEvent {
+  id: string;
+  timestamp: string;
+  elapsedSeconds: number;
+  type: string;
+  stageId?: string;
+  concept?: string;
+  correct?: boolean;
+  detail?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface GameConceptStat {
+  attempts: number;
+  correct: number;
+  wrong: number;
+  hintsUsed: number;
+  timeSeconds: number;
+}
+
+export interface GameTelemetrySummary {
+  totalPlaytimeSeconds: number;
+  totalInteractions: number;
+  totalAttempts: number;
+  correctAttempts: number;
+  wrongAttempts: number;
+  hintsUsed: number;
+  conceptStats: Record<string, GameConceptStat>;
+  lastEventAt?: string;
+}
+
+export interface GameEvaluationRecord {
+  version: number;
+  createdAt: string;
+  mode: GameJobMode;
+  agyConversationId?: string;
+  model?: string;
+  summary: string;
+  masteredConcepts: string[];
+  weakConcepts: string[];
+  addedFeatures: string[];
+  difficultyDelta: number;
+  durationSeconds?: number;
+}
+
+export interface GameManifest {
+  title: string;
+  environmentType: GameEnvironmentType;
+  environmentSummary: string;
+  difficultyLevel: number;
+  pedagogicalEvaluation?: string;
+  masteredConcepts?: string[];
+  weakConcepts?: string[];
+  addedFeatures?: string[];
+  stages: Array<{
+    id: string;
+    title: string;
+    concept: string;
+    difficulty: number;
+    objective: string;
+  }>;
+}
+
+export interface GameProjectState {
+  workspaceId: string;
+  version: number;
+  availableVersions: number[];
+  title: string;
+  environmentType: GameEnvironmentType;
+  environmentSummary: string;
+  difficultyLevel: number;
+  status: GameStatus;
+  createdAt: string;
+  updatedAt: string;
+  currentHtmlPath: string;
+  stages: GameStageInfo[];
+  evaluations: GameEvaluationRecord[];
+  checkpoint: GameCheckpointState;
+  telemetrySummary: GameTelemetrySummary;
+  lastError?: string;
+}
+
+export interface GameActiveJobSnapshot {
+  jobId: string;
+  mode: GameJobMode;
+  statusMessage: string;
+  startedAt: string;
+}
+
+export interface GameFetchResponse {
+  game: GameProjectState | null;
+  html: string | null;
+  activeJob: GameActiveJobSnapshot | null;
 }

@@ -510,7 +510,7 @@ async function extractedTextHint(
   }
 }
 
-async function formatResourceSection(
+export async function formatResourceSection(
   workspaceDir: string,
   selectedResources: StudyResource[],
 ): Promise<string[]> {
@@ -977,6 +977,34 @@ async function runAgyOneShot(turnKey: string, options: RunAgyOptions): Promise<R
         reusedWarmSession: false,
       });
     });
+  });
+}
+
+export function abortFreshAgyTurn(turnKey: string): boolean {
+  const proc = activeFallbackProcesses.get(turnKey);
+  if (proc) {
+    proc.kill();
+    activeFallbackProcesses.delete(turnKey);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Always spawns a brand-new, isolated `agy` agent session (never reuses the
+ * warm chat pool and never passes `--conversation`). Designed for background
+ * Game Mode generation, evaluation, and continuous evolution agents.
+ */
+export async function runFreshAgyTurn(
+  turnKey: string,
+  options: Omit<RunAgyOptions, 'conversationId'>,
+): Promise<RunAgyResult> {
+  if (activeFallbackProcesses.has(turnKey)) {
+    throw new Error('Bu görev için zaten çalışan bir arka plan ajanı var.');
+  }
+  return runAgyOneShot(turnKey, {
+    ...options,
+    conversationId: undefined,
   });
 }
 

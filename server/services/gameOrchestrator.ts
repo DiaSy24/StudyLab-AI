@@ -1,0 +1,583 @@
+import path from 'node:path';
+import type { Response } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import type {
+  GameActiveJobSnapshot,
+  GameJobMode,
+  GameProjectState,
+  StudyResource,
+  Workspace,
+} from '../../src/types/study.js';
+import { writeSseEvent } from './activeTurnManager.js';
+import {
+  abortFreshAgyTurn,
+  examLanguageInstruction,
+  formatResourceSection,
+  runFreshAgyTurn,
+  type AgyStreamEvent,
+  type RunAgyResult,
+} from './agyBridge.js';
+import { parseGameAgentResponse } from './gameParser.js';
+import type { GameStore } from './gameStore.js';
+import type { WorkspaceStore } from './workspaceStore.js';
+
+export type FreshGameAgentRunner = (
+  turnKey: string,
+  options: {
+    workspaceDir: string;
+    prompt: string;
+    model?: string;
+    extraDirs?: string[];
+    onEvent: (event: AgyStreamEvent) => void;
+  },
+) => Promise<RunAgyResult>;
+
+interface ActiveGameJob {
+  jobId: string;
+  workspaceId: string;
+  turnKey: string;
+  mode: GameJobMode;
+  statusMessage: string;
+  startedAt: string;
+  subscribers: Set<Response>;
+}
+
+const SDK_CONTRACT_SPEC = `
+TEKNİK ALTYAPI (ÇEVRİMDIŞI — HARİCİ CDN KULLANMA!):
+Oyun yerel sunucudaki importmap ile çalışır. Aşağıdaki modülleri doğrudan \`<script type="module">\` içinde içe aktarabilirsin:
+1. \`import * as THREE from "three";\`
+2. \`import { FirstPersonController, SimplePhysicsBody, CarryController, createGridTexture, createSignTexture } from "studylab/fps-kit";\`
+   - \`const fps = new FirstPersonController(camera, renderer.domElement, { startPosition: [0, 0, 6], startYaw: 0, startPitch: 0, eyeHeight: 1.7, speed: 5.8, sprintSpeed: 8.8, jumpVelocity: 7.5, gravity: 20, groundY: 0, bounds: { minX: -24, maxX: 24, minZ: -24, maxZ: 24 } });\`
+   - \`fps.addCollider(meshOrBox3, dynamic?)\` — duvar/engel çarpışması (kayarak geçer, takılmaz).
+   - \`fps.addWalkableSurface(meshOrBox3, dynamic?)\` — üzerine çıkılabilen platform/basamak/köprü.
+   - \`fps.registerInteractable(mesh, { id, label: "Türkçe Etkileşim Adı", maxDistance: 5, onInteract: () => { ... } })\` — nişangah bakınca \`[E]\` ipucu çıkar ve E/tık ile tetiklenir.
+   - \`fps.setEnabled(false)\` / \`fps.unlock()\` — ekranda bir terminal/deney/bulmaca penceresi açıldığında çağır; kapanınca \`fps.setEnabled(true)\` yap.
+   - \`fps.getPose()\` → \`{ position: [x,y,z], yaw, pitch }\`, \`fps.setPose(pos, yaw, pitch)\`.
+   - \`fps.update(dt)\` — animasyon döngüsünde her kare çağır.
+   - \`createGridTexture({ bg, line, accent, repeat })\` ve \`createSignTexture(baslik, aciklama, { bg, border })\` ile dış görsel indirmeden net dokular/tabelalar üret.
+3. Küresel \`window.StudyGameSDK\` (otomatik enjekte edilir):
+   - \`const init = window.StudyGameSDK.getInitialState();\` → \`{ version, isEvolutionReload, evolutionSummary, checkpoint: { playerPosition, playerYaw, playerPitch, completedStageIds, inventory, score, customState }, stages }\`
+   - \`window.StudyGameSDK.onBeforeReload(() => ({ ...fps.getPose(), completedStageIds, inventory, score, customState }))\` — oyun güncellenirken anlık konum ve durumu eksiksiz korur. MUTLAKA KAYDET!
+   - \`window.StudyGameSDK.saveCheckpoint({ ...fps.getPose(), completedStageIds, inventory, score, customState })\` — önemli olaylarda çağır.
+   - \`window.StudyGameSDK.setGuidance({ stageTitle, objective, hint, controlsHint, progressText })\` — oyuncuya net Türkçe yönlendirme gösterir.
+   - \`window.StudyGameSDK.showToast(mesaj, "info" | "success" | "warn")\` — kısa geri bildirim gösterir.
+   - \`window.StudyGameSDK.trackEvent(type, { stageId, concept, detail, data })\` — etkileşimleri kaydeder.
+   - \`window.StudyGameSDK.recordAttempt({ stageId, concept, prompt, correct, detail, durationSec })\` — oyuncunun doğru/yanlış denemelerini pedagojik analiz için kaydeder.
+   - \`window.StudyGameSDK.completeStage(stageId, { isFinalStage: boolean, concept, summary })\` — görevi tamamlar; \`isFinalStage: true\` verildiğinde arka planda yeni ajan tetiklenir ANCAK OYUN ASLA DURMAZ!
+   - WebGLRenderer MUTLAKA \`new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })\` ile oluşturulmalıdır.
+   - Tarayıcı pencere boyutuna duyarlı \`resize\` dinleyicisi ekle.
+`.trim();
+
+const OUTPUT_FORMAT_SPEC = `
+ÇIKTI FORMATI (KESİNLİKLE BU İKİ KOD BLOĞUNU DÖN, BAŞKA DOSYA OLUŞTURMA VEYA KOMUT ÇALIŞTIRMA):
+1. İlk blok — geçerli JSON manifest:
+\`\`\`study-game-manifest
+{
+  "title": "Kısa ve ilgi çekici Türkçe oyun başlığı",
+  "environmentType": "indoor" | "outdoor" | "hybrid",
+  "environmentSummary": "Seçilen ortamın 1 cümlelik açıklaması",
+  "difficultyLevel": 1,
+  "pedagogicalEvaluation": "Varsa oynanış değerlendirmesi ve tasarım gerekçesi (Türkçe)",
+  "masteredConcepts": ["Kavranan kavramlar"],
+  "weakConcepts": ["Pekiştirilmesi gereken kavramlar"],
+  "addedFeatures": ["Bu sürümde eklenen mekanik/bölüm/özellikler"],
+  "stages": [
+    {
+      "id": "stage-1",
+      "title": "Görev 1 Başlığı",
+      "concept": "Test edilen kavram",
+      "difficulty": 1,
+      "objective": "Oyuncunun yapması gereken kısa net hedef"
+    }
+  ]
+}
+\`\`\`
+
+2. İkinci blok — tek dosya, eksiksiz, hatasız çalışan 3B Three.js HTML5 oyunu:
+\`\`\`study-game-html
+<!doctype html>
+<html lang="tr">
+<head>...</head>
+<body>...</body>
+</html>
+\`\`\`
+`.trim();
+
+export async function buildInitialGamePrompt(
+  workspaceDir: string,
+  params: {
+    workspace: Workspace;
+    resources: StudyResource[];
+  },
+): Promise<string> {
+  const { workspace, resources } = params;
+  const resourceLines = await formatResourceSection(workspaceDir, resources);
+
+  return [
+    `Sen "StudyLab AI" için 3B birinci şahıs (First-Person) eğitici Three.js oyunları tasarlayan uzman bir oyun mühendisi ve pedagojik tasarımcısın.`,
+    `Çalışma Alanı: "${workspace.title}" (Ders: ${workspace.subject})`,
+    examLanguageInstruction(workspace.examLanguage),
+    '',
+    'GÖREV: Bu dersin/kaynakların konusunu uzun metinler okumadan, yaşayarak ve deneyerek öğretecek İLK SÜRÜM (v1) 3B birinci şahıs Three.js oyununu üret.',
+    '',
+    'OYUN TASARIM KURALLARI:',
+    '1. Disk üzerinde hiçbir dosya oluşturma, düzenleme veya terminal komutu çalıştırma. Yalnızca aşağıda listelenen ders kaynaklarını incelemek için `view_file` kullan.',
+    '2. EN BASİT DÜZEYDEN BAŞLA (difficultyLevel: 1): Konunun en temel yapı taşını sezgisel ve eğlenceli biçimde kavrat.',
+    '3. HER ZAMAN BİRİNCİ ŞAHIS (First-Person) başlat. Oyuncu WASD + fare ile özgürce yürüyüp etrafı keşfetsin, nesnelere yaklaşıp [E] ile etkileşime girsin.',
+    '4. ORTAM SEÇİMİ SANA AİT: Dersin konusuna en uygun ortamı sen belirle — kapalı alan (laboratuvar, atölye, devre odası, müze galerisi, kontrol merkezi) VEYA açık alan (açık deney alanı, ada, gökyüzü gözlemevi, arazi) VEYA karma (iç+dış). Ortamı görsel olarak zengin yap (aydınlatma, gölgeler/renk kontrastı, yönlendirici ışıklar, tabelalar, canlı hareket eden 3B düzenekler).',
+    '5. DENETME & MEKANİK ÇEŞİTLİLİĞİ: Sadece çoktan seçmeli soru sorma! Oyuncuya 3B dünyada gerçek şeyler denettir: şalter/anahtar açma, kaydırıcı/parametre değiştirip 3B fiziksel sonucu canlı gözlemleme, nesne taşıyıp doğru platforma/yuvaya koyma, kapı/köprü açan mantık bulmacası, deney terminalinde gözlemine göre karar verme gibi konuya yakışan 2 veya 3 kısa, akıcı görev (stage) kurgula.',
+    '6. YÖNLENDİRMELER: Oyuncu hiç kaybolmasın. `StudyGameSDK.setGuidance(...)` ile aktif hedefi ve ipucunu her aşamada güncelle; 3B dünyada parlayan hedef işaretçisi/ok veya açıklayıcı tabelalar (`createSignTexture`) kullan.',
+    '7. OYUN ASLA DURMAMALI: Oyuncu son görevi bitirdiğinde (`StudyGameSDK.completeStage(lastId, { isFinalStage: true, ... })`) oyunu dondurma veya kapatma! Oyuncuya serbest keşif/deney yapabileceğini söyleyen kısa bir bildirim (`showToast`) ve `setGuidance` mesajı ver; arka planda yeni ajan oyunu genişletirken oyuncu dünyayı gezmeye ve mevcut düzeneklerle oynamaya devam edebilsin.',
+    '8. CHECKPOINT UYUMLULUĞU: Açılışta `StudyGameSDK.getInitialState().checkpoint` verisini okuyup (eğer geçerli konum/completedStageIds varsa) oyuncuyu ve görev durumlarını geri yükle; `StudyGameSDK.onBeforeReload(...)` kancasını mutlaka kaydet.',
+    '9. TELEMETRİ: Her anlamlı etkileşimi `trackEvent`, her bulmaca/soru/deney denemesini `recordAttempt({ stageId, concept, correct, detail, durationSec })`, her ipucu kullanımını `trackEvent("hint_used", { stageId, concept })` ile bildir.',
+    '10. Sözdizimi hatası, tanımsız değişken veya bozuk import bırakma. Kod temiz, kendi kendine yeten ve ilk açılışta anında akıcı çalışan bir 3B sahne olsun.',
+    '',
+    SDK_CONTRACT_SPEC,
+    ...resourceLines,
+    '',
+    OUTPUT_FORMAT_SPEC,
+  ].join('\n');
+}
+
+export async function buildEvolveGamePrompt(
+  workspaceDir: string,
+  params: {
+    workspace: Workspace;
+    resources: StudyResource[];
+    currentVersion: number;
+    reportRelPath: string;
+    manifestRelPath: string;
+    htmlRelPath: string;
+    reason?: string;
+  },
+): Promise<string> {
+  const { workspace, resources, currentVersion, reportRelPath, manifestRelPath, htmlRelPath, reason } =
+    params;
+  const resourceLines = await formatResourceSection(workspaceDir, resources);
+
+  return [
+    `Sen "StudyLab AI" içinde arka planda yeni oturumla başlatılan adaptif 3B oyun geliştirici ve pedagojik değerlendirme ajanısın.`,
+    `Çalışma Alanı: "${workspace.title}" (Ders: ${workspace.subject})`,
+    `Mevcut Oyun Sürümü: v${currentVersion} → Hedef Yeni Sürüm: v${currentVersion + 1}`,
+    reason ? `Tetiklenme Nedeni: ${reason}` : '',
+    examLanguageInstruction(workspace.examLanguage),
+    '',
+    'ÖNCE MUTLAKA `view_file` İLE ŞU DOSYALARI İNCELE:',
+    `- Oynanış telemetrisi ve kavram performans raporu: \`${reportRelPath}\``,
+    `- Mevcut oyun manifesti ve görev geçmişi: \`${manifestRelPath}\``,
+    `- Mevcut çalışan 3B oyun kodu: \`${htmlRelPath}\``,
+    '- Ve aşağıdaki ders kaynakları (yeni ekleyeceğin kavramların kaynaklara sadık olması için).',
+    '',
+    'GÖREVİN (DEĞERLENDİR VE OYUNU KALDIĞI YERDEN GENİŞLET):',
+    '1. Disk üzerinde hiçbir dosya oluşturma, düzenleme veya terminal komutu çalıştırma. Çıktıyı yalnızca aşağıdaki iki kod bloğunda döndür.',
+    '2. PEDAGOJİK ANALİZ: `telemetry-report.json` içindeki oynanış süresini, yanlış denemeleri, ipucu sayısını ve her kavramdaki başarı oranını dikkatlice değerlendir:',
+    '   - Öğrenci bir kavramda çok hata yaptıysa, uzun süre takıldıysa veya sık ipucu kullandıysa → o kavramı ezbere tekrar etmek yerine FARKLI, daha somut ve sezgisel bir 3B deney/bulmaca/mekanikle yeniden test edip pekiştir (`weakConcepts` içine yaz).',
+    '   - Öğrenci mevcut aşamaları hızlı ve doğru geçtiyse → bir sonraki daha derin/ileri kavramı kaynaklardan seçip yeni ve daha zengin bir 3B mekanik/bulmaca ile oyuna ekle (`masteredConcepts` içine yaz, `difficultyLevel` değerini kademeli artır).',
+    '3. KALDIĞI YERDEN DEVAM & DÜNYA GENİŞLETME:',
+    '   - Mevcut 3B dünyayı sıfırdan kopuk bir sahneye dönüştürme! Önceki alanı, etkileşimli istasyonları ve görsel kimliği koru; yeni bir kilitli kapı/geçit/köprü/oda/açık alan bölgesi veya yeni deney cihazları ekleyerek dünyayı genişlet.',
+    '   - `stages` dizisinde önceki görevleri aynen koru ve sonuna benzersiz yeni `id` değerlerine sahip 2 yeni görev (ör. `stage-v2-1`, `stage-v2-2`) ekle.',
+    '   - Açılışta `const init = window.StudyGameSDK.getInitialState();` ile gelen `init.checkpoint` verisinden (`playerPosition`, `playerYaw`, `playerPitch`, `completedStageIds`, `inventory`, `score`, `customState`) oyuncunun konumunu, bakış açısını ve tamamladığı aşamaları AYNEN geri yükle! Eğer oyuncunun konumu yeni bir duvarın içine denk gelebilecekse en yakın güvenli noktaya yumuşakça yerleştir.',
+    '   - Oyuncu yeni sürüm açıldığında hangi yeni bölgenin/özelliğin eklendiğini net bir Türkçe `showToast` + `setGuidance` ve 3B dünyadaki görsel yönlendirme (parlayan geçit/ok/tabela) ile hemen fark etsin.',
+    '4. SÜREKLİLİK: Yeni eklediğin en son görev tamamlandığında da yine `StudyGameSDK.completeStage(yeniSonId, { isFinalStage: true, ... })` çağır ve oyunu DURDURMA; böylece bir sonraki taze ajan döngüsü kesintisiz devam edebilsin.',
+    '5. `onBeforeReload`, `saveCheckpoint`, `trackEvent`, `recordAttempt` kancalarını eksiksiz koru.',
+    '',
+    SDK_CONTRACT_SPEC,
+    ...resourceLines,
+    '',
+    OUTPUT_FORMAT_SPEC,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function buildRepairGamePrompt(
+  workspaceDir: string,
+  params: {
+    workspace: Workspace;
+    htmlRelPath: string;
+    manifestRelPath: string;
+    runtimeError: string;
+  },
+): Promise<string> {
+  return [
+    `Sen "StudyLab AI" 3B Three.js Oyun Modu hata onarım ajanısın.`,
+    `Çalışma Alanı: "${params.workspace.title}" (Ders: ${params.workspace.subject})`,
+    '',
+    `Mevcut 3B oyun çalıştırılırken şu çalışma zamanı hatası oluştu:`,
+    `"${params.runtimeError}"`,
+    '',
+    'GÖREV:',
+    `1. \`view_file\` ile \`${params.htmlRelPath}\` ve \`${params.manifestRelPath}\` dosyalarını oku.`,
+    '2. Disk üzerinde dosya oluşturma veya terminal komutu çalıştırma.',
+    '3. Hatayı kesin olarak düzelt; oyunun tüm 3B sahnesini, birinci şahıs kontrollerini, görevlerini ve `StudyGameSDK` kancalarını koruyarak hatasız çalışan tam sürümü aşağıdaki iki blok formatında döndür.',
+    '',
+    SDK_CONTRACT_SPEC,
+    '',
+    OUTPUT_FORMAT_SPEC,
+  ].join('\n');
+}
+
+export class GameOrchestrator {
+  private readonly jobs = new Map<string, ActiveGameJob>();
+  private readonly runAgent: FreshGameAgentRunner;
+
+  constructor(
+    private readonly workspaceStore: WorkspaceStore,
+    private readonly gameStore: GameStore,
+    opts?: { runAgent?: FreshGameAgentRunner },
+  ) {
+    this.runAgent =
+      opts?.runAgent ??
+      ((turnKey, options) =>
+        runFreshAgyTurn(turnKey, {
+          workspaceDir: options.workspaceDir,
+          prompt: options.prompt,
+          model: options.model,
+          extraDirs: options.extraDirs,
+          onEvent: options.onEvent,
+        }));
+  }
+
+  getActiveJob(workspaceId: string): GameActiveJobSnapshot | null {
+    const job = this.jobs.get(workspaceId);
+    if (!job) return null;
+    return {
+      jobId: job.jobId,
+      mode: job.mode,
+      statusMessage: job.statusMessage,
+      startedAt: job.startedAt,
+    };
+  }
+
+  isBusy(workspaceId: string): boolean {
+    return this.jobs.has(workspaceId);
+  }
+
+  subscribe(workspaceId: string, res: Response, sendSnapshot = true): boolean {
+    const job = this.jobs.get(workspaceId);
+    if (!job) return false;
+    job.subscribers.add(res);
+    const cleanup = () => {
+      job.subscribers.delete(res);
+    };
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+    if (sendSnapshot) {
+      writeSseEvent(res, 'snapshot', {
+        jobId: job.jobId,
+        mode: job.mode,
+        statusMessage: job.statusMessage,
+        startedAt: job.startedAt,
+      });
+    }
+    return true;
+  }
+
+  private broadcast(job: ActiveGameJob, event: string, data: unknown): void {
+    for (const res of Array.from(job.subscribers)) {
+      if (res.writableEnded || res.destroyed) {
+        job.subscribers.delete(res);
+        continue;
+      }
+      writeSseEvent(res, event, data);
+    }
+  }
+
+  private finishJob(job: ActiveGameJob, event: 'done' | 'error', data: unknown): void {
+    if (this.jobs.get(job.workspaceId) === job) {
+      this.jobs.delete(job.workspaceId);
+    }
+    for (const res of Array.from(job.subscribers)) {
+      if (!res.writableEnded && !res.destroyed) {
+        writeSseEvent(res, event, data);
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    job.subscribers.clear();
+  }
+
+  abort(workspaceId: string): boolean {
+    const job = this.jobs.get(workspaceId);
+    if (!job) return false;
+    const aborted = abortFreshAgyTurn(job.turnKey);
+    if (!aborted) {
+      this.finishJob(job, 'error', { error: 'Oyun ajanı kullanıcı tarafından durduruldu.' });
+    }
+    return true;
+  }
+
+  private resolveResourcesForGame(
+    allResources: StudyResource[],
+    selectedResourceIds?: string[],
+  ): StudyResource[] {
+    if (selectedResourceIds && selectedResourceIds.length > 0) {
+      const set = new Set(selectedResourceIds);
+      const filtered = allResources.filter((r) => set.has(r.id));
+      if (filtered.length > 0) return filtered;
+    }
+    return allResources;
+  }
+
+  private collectExtraDirs(resources: StudyResource[]): string[] {
+    return resources
+      .filter((r) => r.source === 'local' && r.localPath)
+      .map((r) => (r.category === 'folder' ? r.localPath! : path.dirname(r.localPath!)));
+  }
+
+  private humanizeGameStatus(mode: GameJobMode, ev: AgyStreamEvent): string | null {
+    if (ev.type === 'init') {
+      return mode === 'generate'
+        ? 'Yeni ajan oturumu açıldı, ders kaynakları hazırlanıyor...'
+        : mode === 'evolve'
+          ? 'Yeni ajan oturumu açıldı, oynanış verileri inceleniyor...'
+          : 'Onarım ajanı oturumu açıldı...';
+    }
+    if (ev.type === 'status' && ev.statusMessage) {
+      if (ev.statusMessage.includes('inceleniyor')) {
+        return mode === 'evolve'
+          ? 'Oynanış telemetrisi ve ders kaynakları analiz ediliyor...'
+          : 'Ders kaynakları inceleniyor...';
+      }
+      if (ev.statusMessage.includes('düşünüyor')) {
+        return mode === 'generate'
+          ? '3B ortam, fizik ve ilk görevler kurgulanıyor...'
+          : mode === 'evolve'
+            ? 'Anlaşılan/zorlanılan konulara göre yeni mekanikler tasarlanıyor...'
+            : 'Hata nedeni analiz ediliyor...';
+      }
+      if (ev.statusMessage.includes('hazırlanıyor')) {
+        return mode === 'generate'
+          ? 'Three.js 3B birinci şahıs dünyası kodlanıyor...'
+          : mode === 'evolve'
+            ? 'Yeni bölümler ve özellikler oyuna ekleniyor...'
+            : 'Düzeltilmiş oyun kodu yazılıyor...';
+      }
+      return ev.statusMessage;
+    }
+    if (ev.type === 'delta') {
+      return mode === 'generate'
+        ? '3B oyun dünyası ve görevler oluşturuluyor...'
+        : mode === 'evolve'
+          ? 'Yeni özellikler ve bölümler oyuna işleniyor...'
+          : 'Onarım uygulanıyor...';
+    }
+    return null;
+  }
+
+  async startJob(params: {
+    workspaceId: string;
+    mode: GameJobMode;
+    model?: string | null;
+    selectedResourceIds?: string[];
+    reason?: string;
+    runtimeError?: string;
+    res?: Response;
+  }): Promise<{ job: ActiveGameJob; attachedExisting: boolean }> {
+    const existing = this.jobs.get(params.workspaceId);
+    if (existing) {
+      if (params.res) {
+        this.subscribe(params.workspaceId, params.res, true);
+      }
+      return { job: existing, attachedExisting: true };
+    }
+
+    const workspace = await this.workspaceStore.getWorkspace(params.workspaceId);
+    if (!workspace) {
+      throw new Error('Çalışma alanı bulunamadı.');
+    }
+
+    const jobId = `gjob-${uuidv4().slice(0, 8)}`;
+    const turnKey = `game:${params.workspaceId}:${jobId}`;
+    const initialStatus =
+      params.mode === 'generate'
+        ? 'Yeni oyun ajanı başlatılıyor...'
+        : params.mode === 'evolve'
+          ? 'Oynanış analizi için yeni ajan başlatılıyor...'
+          : 'Onarım ajanı başlatılıyor...';
+
+    const job: ActiveGameJob = {
+      jobId,
+      workspaceId: params.workspaceId,
+      turnKey,
+      mode: params.mode,
+      statusMessage: initialStatus,
+      startedAt: new Date().toISOString(),
+      subscribers: new Set<Response>(),
+    };
+
+    this.jobs.set(params.workspaceId, job);
+    if (params.res) {
+      this.subscribe(params.workspaceId, params.res, false);
+      writeSseEvent(params.res, 'status', {
+        jobId: job.jobId,
+        mode: job.mode,
+        message: initialStatus,
+      });
+    }
+
+    // Run fresh agent detached from single HTTP connection lifecycle
+    void this.executeJob(job, workspace, params);
+    return { job, attachedExisting: false };
+  }
+
+  private async executeJob(
+    job: ActiveGameJob,
+    workspace: Workspace,
+    params: {
+      mode: GameJobMode;
+      model?: string | null;
+      selectedResourceIds?: string[];
+      reason?: string;
+      runtimeError?: string;
+    },
+  ): Promise<void> {
+    const { workspaceId, mode } = job;
+    try {
+      const [allResources, existingGame] = await Promise.all([
+        this.workspaceStore.listResources(workspaceId),
+        this.gameStore.getGameState(workspaceId),
+      ]);
+
+      if (existingGame) {
+        await this.gameStore.setStatus(
+          workspaceId,
+          mode === 'generate' ? 'generating' : 'evolving',
+        );
+      }
+
+      const resources = this.resolveResourcesForGame(allResources, params.selectedResourceIds);
+      const workspaceDir = this.workspaceStore.getWorkspaceDir(workspaceId);
+      const extraDirs = this.collectExtraDirs(resources);
+
+      const prefs = await this.workspaceStore.getPreferences();
+      const resolvedModel =
+        params.model !== undefined
+          ? params.model || undefined
+          : workspace.gameModel || prefs.lastGameModel || workspace.model || prefs.lastModel;
+
+      let prompt: string;
+      if (mode === 'generate' || !existingGame) {
+        prompt = await buildInitialGamePrompt(workspaceDir, { workspace, resources });
+      } else if (mode === 'repair') {
+        const ctx = await this.gameStore.writeAgentContextFiles(workspaceId);
+        prompt = await buildRepairGamePrompt(workspaceDir, {
+          workspace,
+          htmlRelPath: ctx.htmlRelPath,
+          manifestRelPath: ctx.manifestRelPath,
+          runtimeError: params.runtimeError || 'Bilinmeyen çalışma zamanı hatası',
+        });
+      } else {
+        const ctx = await this.gameStore.writeAgentContextFiles(workspaceId);
+        prompt = await buildEvolveGamePrompt(workspaceDir, {
+          workspace,
+          resources,
+          currentVersion: existingGame.version,
+          reportRelPath: ctx.reportRelPath,
+          manifestRelPath: ctx.manifestRelPath,
+          htmlRelPath: ctx.htmlRelPath,
+          reason: params.reason,
+        });
+      }
+
+      let lastBroadcastStatus = job.statusMessage;
+      let streamedChars = 0;
+      let lastDeltaReportChars = 0;
+      const agyResult = await this.runAgent(job.turnKey, {
+        workspaceDir,
+        prompt,
+        model: resolvedModel,
+        extraDirs,
+        onEvent: (ev) => {
+          if (ev.type === 'delta' && ev.text) {
+            streamedChars += ev.text.length;
+            if (streamedChars - lastDeltaReportChars >= 1200 || lastDeltaReportChars === 0) {
+              lastDeltaReportChars = streamedChars;
+              const kb = (streamedChars / 1024).toFixed(1);
+              const msg =
+                mode === 'generate'
+                  ? `3B oyun dünyası kodlanıyor… (${kb} KB)`
+                  : mode === 'evolve'
+                    ? `Yeni özellikler ve bölümler kodlanıyor… (${kb} KB)`
+                    : `Onarım kodu yazılıyor… (${kb} KB)`;
+              lastBroadcastStatus = msg;
+              job.statusMessage = msg;
+              this.broadcast(job, 'status', {
+                jobId: job.jobId,
+                mode: job.mode,
+                message: msg,
+              });
+            }
+            return;
+          }
+          const msg = this.humanizeGameStatus(mode, ev);
+          if (msg && msg !== lastBroadcastStatus) {
+            lastBroadcastStatus = msg;
+            job.statusMessage = msg;
+            this.broadcast(job, 'status', {
+              jobId: job.jobId,
+              mode: job.mode,
+              message: msg,
+            });
+          }
+        },
+      });
+
+      const parsed = parseGameAgentResponse(
+        agyResult.response,
+        existingGame?.title || `${workspace.title} — 3B Dünya`,
+      );
+
+      const prevDiff = existingGame?.difficultyLevel ?? 1;
+      const savedGame: GameProjectState = await this.gameStore.saveNewVersion(workspaceId, {
+        html: parsed.html,
+        manifest: parsed.manifest,
+        preserveCheckpoint: mode !== 'generate',
+        evaluation: {
+          mode,
+          agyConversationId: agyResult.conversationId,
+          model: resolvedModel,
+          summary:
+            parsed.manifest.pedagogicalEvaluation ||
+            (mode === 'generate'
+              ? 'İlk 3B öğrenme dünyası temel seviyeden başlatılarak oluşturuldu.'
+              : mode === 'repair'
+                ? 'Çalışma zamanı hatası yeni ajan tarafından onarıldı.'
+                : 'Oynanış verileri değerlendirilerek yeni içerikler eklendi.'),
+          masteredConcepts: parsed.manifest.masteredConcepts || [],
+          weakConcepts: parsed.manifest.weakConcepts || [],
+          addedFeatures: parsed.manifest.addedFeatures || [],
+          difficultyDelta: parsed.manifest.difficultyLevel - prevDiff,
+          durationSeconds: agyResult.durationSeconds,
+        },
+      });
+
+      const latestEvaluation = savedGame.evaluations[savedGame.evaluations.length - 1] || null;
+      this.finishJob(job, 'done', {
+        jobId: job.jobId,
+        mode: job.mode,
+        game: savedGame,
+        html: parsed.html,
+        evaluation: latestEvaluation,
+        warnings: parsed.warnings,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Oyun ajanı beklenmedik bir hatayla durdu.';
+      const existing = await this.gameStore.getGameState(workspaceId).catch(() => null);
+      if (existing) {
+        // Keep the existing game playable even if an evolution attempt failed!
+        await this.gameStore
+          .setStatus(workspaceId, mode === 'generate' ? 'error' : 'ready', errMsg)
+          .catch(() => {});
+      }
+      this.finishJob(job, 'error', {
+        jobId: job.jobId,
+        mode: job.mode,
+        error: errMsg,
+      });
+    }
+  }
+}

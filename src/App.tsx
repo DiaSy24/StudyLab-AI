@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
   FileText,
+  Gamepad2,
   HelpCircle,
   Loader2,
   MessageSquarePlus,
@@ -22,6 +23,7 @@ import { AgySetupModal } from './components/Setup/AgySetupModal';
 import { WorkspaceSidebar } from './components/Sidebar/WorkspaceSidebar';
 import { ArtifactSandbox, type SandboxHandle } from './components/Stage/ArtifactSandbox';
 import { FormulaLabView } from './components/Stage/FormulaLabView';
+import { GameStudio, type GameStudioHandle } from './components/Stage/GameStudio';
 import { QuizStudio } from './components/Stage/QuizStudio';
 import {
   ResourceViewer,
@@ -52,7 +54,7 @@ import type {
   Workspace,
 } from './types/study';
 
-type StageTab = 'artifact' | 'resource' | 'whiteboard' | 'quiz';
+type StageTab = 'artifact' | 'resource' | 'whiteboard' | 'quiz' | 'game';
 
 const DEFAULT_LEFT_WIDTH = 288;
 const DEFAULT_RIGHT_WIDTH = 420;
@@ -83,6 +85,7 @@ interface StoredUiState {
 const ACTIVE_WORKSPACE_KEY = 'studylab.activeWorkspaceId';
 const LAST_MODEL_KEY = 'studylab.lastModel';
 const LAST_QUICK_MODEL_KEY = 'studylab.lastQuickModel';
+const LAST_GAME_MODEL_KEY = 'studylab.lastGameModel';
 
 function readStoredModel(key: string): string | null {
   try {
@@ -150,6 +153,11 @@ export default function App() {
   const [selectedQuickModel, setSelectedQuickModel] = useState<string>(
     () => readStoredModel(LAST_QUICK_MODEL_KEY) ?? '',
   );
+  const [selectedGameModel, setSelectedGameModel] = useState<string>(
+    () => readStoredModel(LAST_GAME_MODEL_KEY) ?? '',
+  );
+  const [gameBackgroundBusy, setGameBackgroundBusy] = useState(false);
+  const [mountedGameWorkspaceId, setMountedGameWorkspaceId] = useState<string | null>(null);
   const [selectedResourceIds, setSelectedResourceIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<StageTab>('artifact');
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
@@ -208,6 +216,7 @@ export default function App() {
   const loadedFolderIdsRef = useRef<Set<string>>(new Set());
 
   const sandboxRef = useRef<SandboxHandle>(null);
+  const gameStudioRef = useRef<GameStudioHandle>(null);
   const resourceViewerRef = useRef<ResourceViewerHandle>(null);
   const whiteboardSaveTimer = useRef<number | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -532,13 +541,17 @@ export default function App() {
       const savedArtifact = saved.activeArtifactId
         ? detail.artifacts.find((a) => a.id === saved.activeArtifactId)
         : undefined;
-      const validTabs: StageTab[] = ['artifact', 'resource', 'whiteboard', 'quiz'];
+      const validTabs: StageTab[] = ['artifact', 'resource', 'whiteboard', 'quiz', 'game'];
 
       setActiveResourceId(savedResource?.id ?? detail.resources[0]?.id ?? null);
+      setGameBackgroundBusy(false);
 
       if (saved.activeTab && validTabs.includes(saved.activeTab)) {
         setActiveTab(saved.activeTab);
         setActiveArtifactId(savedArtifact?.id ?? null);
+        if (saved.activeTab === 'game') {
+          setMountedGameWorkspaceId(workspaceId);
+        }
       } else {
         const latestVisual = [...detail.artifacts]
           .reverse()
@@ -627,6 +640,13 @@ export default function App() {
         if (hydratedQuick) {
           setSelectedQuickModel(hydratedQuick);
           writeStoredModel(LAST_QUICK_MODEL_KEY, hydratedQuick);
+        }
+      }
+      if (readStoredModel(LAST_GAME_MODEL_KEY) === null) {
+        const hydratedGame = preferences?.lastGameModel || initial?.gameModel || '';
+        if (hydratedGame) {
+          setSelectedGameModel(hydratedGame);
+          writeStoredModel(LAST_GAME_MODEL_KEY, hydratedGame);
         }
       }
 
@@ -808,6 +828,15 @@ export default function App() {
     return selectedQuickModel;
   }, [selectedQuickModel, agyStatus?.models]);
 
+  const effectiveGameModel = useMemo(() => {
+    const candidate = selectedGameModel || effectiveModel;
+    if (!candidate) return '';
+    if (agyStatus?.models && agyStatus.models.length > 0) {
+      return agyStatus.models.some((m) => m.id === candidate) ? candidate : '';
+    }
+    return candidate;
+  }, [selectedGameModel, effectiveModel, agyStatus?.models]);
+
   // --- Workspace & Resource Handlers ---
   const handleCreateWorkspace = async (input: {
     title: string;
@@ -819,6 +848,7 @@ export default function App() {
       ...input,
       model: effectiveModel || undefined,
       quickModel: effectiveQuickModel || undefined,
+      gameModel: selectedGameModel || undefined,
     });
     setWorkspaces((prev) => [detail.workspace, ...prev]);
     await loadWorkspaceDetail(detail.workspace.id);
@@ -1161,6 +1191,9 @@ export default function App() {
     } else if (activeTab === 'resource' && displayedResource) {
       label = displayedResource.name;
       baseImg = (await resourceViewerRef.current?.captureBaseImage()) || null;
+    } else if (activeTab === 'game' && activeWorkspace) {
+      label = `${activeWorkspace.title} — 3B Oyun Sahnesi`;
+      baseImg = (await gameStudioRef.current?.captureSnapshot()) || null;
     }
 
     setQuickChatOpen(false);
@@ -1283,6 +1316,18 @@ export default function App() {
       prev.map((w) => (w.id === activeWorkspace.id ? { ...w, quickModel: nextModel } : w)),
     );
     void api.updateWorkspace(activeWorkspace.id, { quickModel: model || null });
+  };
+
+  const handleChangeGameModel = (model: string) => {
+    setSelectedGameModel(model);
+    writeStoredModel(LAST_GAME_MODEL_KEY, model);
+    if (!activeWorkspace) return;
+    const nextModel = model || undefined;
+    setActiveWorkspace({ ...activeWorkspace, gameModel: nextModel });
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === activeWorkspace.id ? { ...w, gameModel: nextModel } : w)),
+    );
+    void api.updateWorkspace(activeWorkspace.id, { gameModel: model || null });
   };
 
   const handleResetSession = async () => {
@@ -1565,6 +1610,35 @@ export default function App() {
               <HelpCircle className="h-3.5 w-3.5" />
               {!compactStageHeader && <span>Alıştırma</span>}
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeWorkspace) {
+                  setMountedGameWorkspaceId(activeWorkspace.id);
+                }
+                setActiveTab('game');
+                setAnnotating(false);
+              }}
+              title="3B Oyun Modu"
+              aria-label="Oyun Modu"
+              className={`relative flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
+              } ${
+                activeTab === 'game'
+                  ? 'bg-emerald-600 text-white shadow shadow-emerald-600/30'
+                  : 'text-emerald-300/80 hover:bg-emerald-500/10 hover:text-emerald-200'
+              }`}
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              {!compactStageHeader && <span>Oyun Modu</span>}
+              {gameBackgroundBusy && activeTab !== 'game' && (
+                <span
+                  aria-label="Oyun arka planda güncelleniyor"
+                  className="h-2 w-2 animate-pulse rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/80"
+                />
+              )}
+            </button>
             </div>
           </div>
 
@@ -1727,6 +1801,25 @@ export default function App() {
               )}
             </>
           )}
+
+          {activeWorkspace &&
+            (activeTab === 'game' || mountedGameWorkspaceId === activeWorkspace.id) && (
+              <div className={activeTab === 'game' ? 'h-full w-full' : 'hidden'}>
+                <GameStudio
+                  key={activeWorkspace.id}
+                  ref={gameStudioRef}
+                  workspace={activeWorkspace}
+                  isActive={activeTab === 'game'}
+                  agyStatus={agyStatus}
+                  selectedGameModel={selectedGameModel || effectiveGameModel}
+                  selectedResourceIds={Array.from(selectedResourceIds)}
+                  onChangeGameModel={handleChangeGameModel}
+                  onStartAnnotate={() => void handleStartAnnotate()}
+                  onOpenAgySetup={() => setSetupModalOpen(true)}
+                  onBackgroundBusyChange={setGameBackgroundBusy}
+                />
+              </div>
+            )}
 
           {/* Universal Hand-Annotation Overlay */}
           {annotating && (
