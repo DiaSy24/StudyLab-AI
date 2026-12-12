@@ -46,15 +46,23 @@ const SDK_CONTRACT_SPEC = `
 TEKNİK ALTYAPI (ÇEVRİMDIŞI — HARİCİ CDN KULLANMA!):
 Oyun yerel sunucudaki importmap ile çalışır. Aşağıdaki modülleri doğrudan \`<script type="module">\` içinde içe aktarabilirsin:
 1. \`import * as THREE from "three";\`
-2. \`import { FirstPersonController, SimplePhysicsBody, CarryController, createGridTexture, createSignTexture } from "studylab/fps-kit";\`
+2. \`import { FirstPersonController, SimplePhysicsBody, CarryController, setupRealisticEnvironment, createProceduralMaterial, createRoundedBox, createCable, createDialGauge, createTree, createRock, enableShadows } from "studylab/fps-kit";\`
+   - \`setupRealisticEnvironment(scene, renderer, { preset: "indoor" | "outdoor" | "hybrid" | "night", shadowRange: 26 })\` — sahne açılışında MUTLAKA çağır! Otomatik ACESFilmic ton eşleme, PCFSoftShadowMap gölgeleri, PMREM çevre yansıma haritası (metal/cam parlaması için), gökyüzü kubbesi (açık alan/karma) ve dengeli 3 noktalı ışık kurar.
+   - \`createProceduralMaterial(type, { color, repeat, roughness, metalness })\` — dış görsel indirmeden gerçekçi dokulu + kabartmalı (bumpMap) PBR malzeme üretir. Tipler: \`"wood"\`, \`"brushed-metal"\`, \`"metal"\`, \`"concrete"\`, \`"stone"\`, \`"brick"\`, \`"tile"\`, \`"lab-floor"\`, \`"grass"\`, \`"terrain"\`, \`"sand"\`, \`"soil"\`, \`"fabric"\`, \`"leather"\`, \`"glass"\`, \`"circuit"\`, \`"plastic"\`, \`"ceramic"\`, \`"bark"\`, \`"foliage"\`, \`"water"\`.
+   - \`createRoundedBox(w, h, d, radius = 0.04)\` — keskin köşeli yapay küp yerine pahlı, gerçekçi gövde geometrisi.
+   - \`createCable(points, radius = 0.022, { color })\` — noktalar arası kıvrımlı 3B kablo/boru/tel/damar (\`CatmullRomCurve3 + TubeGeometry\`).
+   - \`createDialGauge({ radius, min, max, value, unit, accent })\` — gerçekçi 3B analog kadranlı gösterge (\`{ group, setValue(v) }\`).
+   - \`createTree({ height, seed })\`, \`createRock({ radius, seed })\` — açık alanlar için çok parçalı organik ağaç ve kayalar.
+   - \`enableShadows(group)\` — bir 3B model grubundaki tüm alt mesh'lere \`castShadow = true; receiveShadow = true\` uygular.
    - \`const fps = new FirstPersonController(camera, renderer.domElement, { startPosition: [0, 0, 6], startYaw: 0, startPitch: 0, eyeHeight: 1.7, speed: 5.8, sprintSpeed: 8.8, jumpVelocity: 7.5, gravity: 20, groundY: 0, bounds: { minX: -24, maxX: 24, minZ: -24, maxZ: 24 } });\`
    - \`fps.addCollider(meshOrBox3, dynamic?)\` — duvar/engel çarpışması (kayarak geçer, takılmaz).
    - \`fps.addWalkableSurface(meshOrBox3, dynamic?)\` — üzerine çıkılabilen platform/basamak/köprü.
-   - \`fps.registerInteractable(mesh, { id, label: "Türkçe Etkileşim Adı", maxDistance: 5, onInteract: () => { ... } })\` — nişangah bakınca \`[E]\` ipucu çıkar ve E/tık ile tetiklenir.
+   - \`fps.registerInteractable(group, { id, name: "Gerçek Nesne Adı", category: "Kategori", description: "Ne olduğu / canlı durumu", actionHint: "Etkileşim eylemi", maxDistance: 6, onInteract: () => { ... } })\` — nişangah veya imleç nesnenin üzerine gelince model hafifçe parlar, şık bilgi kartı + \`[E]\` eylemi açılır.
+   - \`fps.registerInspectable(group, { name: "Model Adı", category: "Kategori", description: "Kısa açıklayıcı bilgi / fiziksel özellik", maxDistance: 9.5 })\` — tıklanmayan ama incelenebilir tüm 3B modeller/parçalar için: üzerine bakınca ne olduğu temiz bir bilgi kartında görünür (nesnelerin üstüne çirkin yazı yapıştırmaya gerek kalmaz!).
+   - \`fps.updateTooltip(group, { name, description, actionHint, category })\` — bir cihazın canlı ölçüm değeri veya durumu değiştiğinde hover bilgi kartını anında günceller.
    - \`fps.setEnabled(false)\` / \`fps.unlock()\` — ekranda bir terminal/deney/bulmaca penceresi açıldığında çağır; kapanınca \`fps.setEnabled(true)\` yap.
    - \`fps.getPose()\` → \`{ position: [x,y,z], yaw, pitch }\`, \`fps.setPose(pos, yaw, pitch)\`.
    - \`fps.update(dt)\` — animasyon döngüsünde her kare çağır.
-   - \`createGridTexture({ bg, line, accent, repeat })\` ve \`createSignTexture(baslik, aciklama, { bg, border })\` ile dış görsel indirmeden net dokular/tabelalar üret.
 3. Küresel \`window.StudyGameSDK\` (otomatik enjekte edilir):
    - \`const init = window.StudyGameSDK.getInitialState();\` → \`{ version, isEvolutionReload, evolutionSummary, checkpoint: { playerPosition, playerYaw, playerPitch, completedStageIds, inventory, score, customState }, stages }\`
    - \`window.StudyGameSDK.onBeforeReload(() => ({ ...fps.getPose(), completedStageIds, inventory, score, customState }))\` — oyun güncellenirken anlık konum ve durumu eksiksiz korur. MUTLAKA KAYDET!
@@ -124,13 +132,18 @@ export async function buildInitialGamePrompt(
     '1. Disk üzerinde hiçbir dosya oluşturma, düzenleme veya terminal komutu çalıştırma. Yalnızca aşağıda listelenen ders kaynaklarını incelemek için `view_file` kullan.',
     '2. EN BASİT DÜZEYDEN BAŞLA (difficultyLevel: 1): Konunun en temel yapı taşını sezgisel ve eğlenceli biçimde kavrat.',
     '3. HER ZAMAN BİRİNCİ ŞAHIS (First-Person) başlat. Oyuncu WASD + fare ile özgürce yürüyüp etrafı keşfetsin, nesnelere yaklaşıp [E] ile etkileşime girsin.',
-    '4. ORTAM SEÇİMİ SANA AİT: Dersin konusuna en uygun ortamı sen belirle — kapalı alan (laboratuvar, atölye, devre odası, müze galerisi, kontrol merkezi) VEYA açık alan (açık deney alanı, ada, gökyüzü gözlemevi, arazi) VEYA karma (iç+dış). Ortamı görsel olarak zengin yap (aydınlatma, gölgeler/renk kontrastı, yönlendirici ışıklar, tabelalar, canlı hareket eden 3B düzenekler).',
-    '5. DENETME & MEKANİK ÇEŞİTLİLİĞİ: Sadece çoktan seçmeli soru sorma! Oyuncuya 3B dünyada gerçek şeyler denettir: şalter/anahtar açma, kaydırıcı/parametre değiştirip 3B fiziksel sonucu canlı gözlemleme, nesne taşıyıp doğru platforma/yuvaya koyma, kapı/köprü açan mantık bulmacası, deney terminalinde gözlemine göre karar verme gibi konuya yakışan 2 veya 3 kısa, akıcı görev (stage) kurgula.',
-    '6. YÖNLENDİRMELER: Oyuncu hiç kaybolmasın. `StudyGameSDK.setGuidance(...)` ile aktif hedefi ve ipucunu her aşamada güncelle; 3B dünyada parlayan hedef işaretçisi/ok veya açıklayıcı tabelalar (`createSignTexture`) kullan.',
-    '7. OYUN ASLA DURMAMALI: Oyuncu son görevi bitirdiğinde (`StudyGameSDK.completeStage(lastId, { isFinalStage: true, ... })`) oyunu dondurma veya kapatma! Oyuncuya serbest keşif/deney yapabileceğini söyleyen kısa bir bildirim (`showToast`) ve `setGuidance` mesajı ver; arka planda yeni ajan oyunu genişletirken oyuncu dünyayı gezmeye ve mevcut düzeneklerle oynamaya devam edebilsin.',
-    '8. CHECKPOINT UYUMLULUĞU: Açılışta `StudyGameSDK.getInitialState().checkpoint` verisini okuyup (eğer geçerli konum/completedStageIds varsa) oyuncuyu ve görev durumlarını geri yükle; `StudyGameSDK.onBeforeReload(...)` kancasını mutlaka kaydet.',
-    '9. TELEMETRİ: Her anlamlı etkileşimi `trackEvent`, her bulmaca/soru/deney denemesini `recordAttempt({ stageId, concept, correct, detail, durationSec })`, her ipucu kullanımını `trackEvent("hint_used", { stageId, concept })` ile bildir.',
-    '10. Sözdizimi hatası, tanımsız değişken veya bozuk import bırakma. Kod temiz, kendi kendine yeten ve ilk açılışta anında akıcı çalışan bir 3B sahne olsun.',
+    '4. ORTAM SEÇİMİ SANA AİT: Dersin konusuna en uygun ortamı sen belirle — kapalı alan (laboratuvar, atölye, devre odası, müze galerisi, kontrol merkezi) VEYA açık alan (açık deney alanı, ada, gökyüzü gözlemevi, arazi) VEYA karma (iç+dış). Açılışta mutlaka `setupRealisticEnvironment(scene, renderer, { preset })` çağırarak gerçekçi gölge, gökyüzü/ortam yansıması ve sinematik ton eşleme kur.',
+    '5. GERÇEKÇİ 3B MODELLEME VE ÜZERİNE GELİNCE TANIMA (ÇOK ÖNEMLİ!):',
+    '   - KUTU KOYUP ÜZERİNE YAZI YAPIŞTIRMA KESİNLİKLE YASAK! Nesneleri sade `BoxGeometry` blokları yapıp üstlerine yazı/tabela/sprite yapıştırarak geçiştirme. `createSignTexture` veya havada süzülen yazı etiketleri KULLANMA!',
+    '   - HER NESNEYİ GERÇEKÇİ ÇOK PARÇALI 3B MODEL OLARAK TASARLA: Her cihaz, mobilya, alet, deney düzeneği, organik/bilimsel yapı veya mimari öğe kendi `THREE.Group`\'u içinde en az 6–15+ alt parçayla gerçek formuna sadık biçimde modellenmelidir (`createRoundedBox`, `CylinderGeometry`, `TorusGeometry`, `SphereGeometry`, `LatheGeometry`, `ExtrudeGeometry`, `CapsuleGeometry`, `createCable`, `createDialGauge`, `createTree`, `createRock`).',
+    '   - GERÇEKÇİ MALZEME VE GÖLGE: Düz plastik renkler yerine `createProceduralMaterial(...)` ile ahşap, fırçalanmış metal, taş, tuğla, seramik, cam, PCB devresi, çimen, beton vb. dokulu + kabartmalı PBR malzemeler kullan ve her modele `enableShadows(group)` uygula.',
+    '   - NE OLDUĞU ÜZERİNE GELİNCE GÖZÜKSÜN: Etkileşimli tüm 3B modelleri `fps.registerInteractable(group, { id, name, category, description, actionHint, onInteract })` ile; etkileşimli olmayan ama öğrenmeye katkı sunan tüm önemli 3B modelleri/parçaları ise `fps.registerInspectable(group, { name, category, description })` ile kaydet! Böylece oyuncu nişangahı veya imleci herhangi bir 3B modelin üzerine getirdiğinde model hafifçe parlar ve ne olduğu şık bilgi kartında görünür; değerler değiştikçe `fps.updateTooltip(...)` ile canlı güncelle.',
+    '6. DENETME & MEKANİK ÇEŞİTLİLİĞİ: Sadece çoktan seçmeli soru sorma! Oyuncuya 3B dünyada gerçek şeyler denettir: gerçekçi modellenmiş kol/şalter/vana çevirme, döner düğme/parametre değiştirip 3B fiziksel sonucu canlı gözlemleme (parlayan filaman, dönen analog ibre, akan parçacıklar, hareket eden piston/köprü), 3B nesne taşıyıp doğru yuvaya yerleştirme, kapı/köprü açan mantık bulmacası gibi konuya yakışan 2 veya 3 kısa, akıcı görev (stage) kurgula.',
+    '7. YÖNLENDİRMELER: Oyuncu hiç kaybolmasın. `StudyGameSDK.setGuidance(...)` ile aktif hedefi ve ipucunu her aşamada güncelle; 3B dünyada yalnızca görsel/ışıklı yönlendirmeler (ör. yerde yumuşak ışık şeridi, hedef cihazın etrafında hafif nefes alan halka ışık veya hedef lambası) kullan — koca yazı tabelaları dikme.',
+    '8. OYUN ASLA DURMAMALI: Oyuncu son görevi bitirdiğinde (`StudyGameSDK.completeStage(lastId, { isFinalStage: true, ... })`) oyunu dondurma veya kapatma! Oyuncuya serbest keşif/deney yapabileceğini söyleyen kısa bir bildirim (`showToast`) ve `setGuidance` mesajı ver; arka planda yeni ajan oyunu genişletirken oyuncu dünyayı gezmeye ve mevcut düzeneklerle oynamaya devam edebilsin.',
+    '9. CHECKPOINT UYUMLULUĞU: Açılışta `StudyGameSDK.getInitialState().checkpoint` verisini okuyup (eğer geçerli konum/completedStageIds varsa) oyuncuyu ve görev durumlarını geri yükle; `StudyGameSDK.onBeforeReload(...)` kancasını mutlaka kaydet.',
+    '10. TELEMETRİ: Her anlamlı etkileşimi `trackEvent`, her bulmaca/soru/deney denemesini `recordAttempt({ stageId, concept, correct, detail, durationSec })`, her ipucu kullanımını `trackEvent("hint_used", { stageId, concept })` ile bildir.',
+    '11. Sözdizimi hatası, tanımsız değişken veya bozuk import bırakma. Kod temiz, kendi kendine yeten ve ilk açılışta anında akıcı çalışan bir 3B sahne olsun.',
     '',
     SDK_CONTRACT_SPEC,
     ...resourceLines,
@@ -177,9 +190,12 @@ export async function buildEvolveGamePrompt(
     '   - Mevcut 3B dünyayı sıfırdan kopuk bir sahneye dönüştürme! Önceki alanı, etkileşimli istasyonları ve görsel kimliği koru; yeni bir kilitli kapı/geçit/köprü/oda/açık alan bölgesi veya yeni deney cihazları ekleyerek dünyayı genişlet.',
     '   - `stages` dizisinde önceki görevleri aynen koru ve sonuna benzersiz yeni `id` değerlerine sahip 2 yeni görev (ör. `stage-v2-1`, `stage-v2-2`) ekle.',
     '   - Açılışta `const init = window.StudyGameSDK.getInitialState();` ile gelen `init.checkpoint` verisinden (`playerPosition`, `playerYaw`, `playerPitch`, `completedStageIds`, `inventory`, `score`, `customState`) oyuncunun konumunu, bakış açısını ve tamamladığı aşamaları AYNEN geri yükle! Eğer oyuncunun konumu yeni bir duvarın içine denk gelebilecekse en yakın güvenli noktaya yumuşakça yerleştir.',
-    '   - Oyuncu yeni sürüm açıldığında hangi yeni bölgenin/özelliğin eklendiğini net bir Türkçe `showToast` + `setGuidance` ve 3B dünyadaki görsel yönlendirme (parlayan geçit/ok/tabela) ile hemen fark etsin.',
-    '4. SÜREKLİLİK: Yeni eklediğin en son görev tamamlandığında da yine `StudyGameSDK.completeStage(yeniSonId, { isFinalStage: true, ... })` çağır ve oyunu DURDURMA; böylece bir sonraki taze ajan döngüsü kesintisiz devam edebilsin.',
-    '5. `onBeforeReload`, `saveCheckpoint`, `trackEvent`, `recordAttempt` kancalarını eksiksiz koru.',
+    '   - Oyuncu yeni sürüm açıldığında hangi yeni bölgenin/özelliğin eklendiğini net bir Türkçe `showToast` + `setGuidance` ve 3B dünyadaki görsel yönlendirme (açılan geçit, parlayan zemin/hedef ışığı) ile hemen fark etsin.',
+    '4. GERÇEKÇİ MODELLEME & HOVER BİLGİ KARTI STANDARDI:',
+    '   - Yeni eklediğin tüm 3B cihazları, yapıları, mekanizmaları ve çevre öğelerini sade kutu + yazı tabelası olarak DEĞİL, çok parçalı gerçekçi 3B modeller (`createRoundedBox`, `LatheGeometry`, `ExtrudeGeometry`, `createCable`, `createDialGauge`, `createProceduralMaterial`, `enableShadows`) olarak modelle.',
+    '   - Eğer önceki sürümde üzerinde yazı olan kaba kutular veya gereksiz tabelalar varsa onları da gerçekçi 3B modellere dönüştür ve her birini `fps.registerInteractable` veya `fps.registerInspectable` ile kaydet ki oyuncu üzerine geldiğinde ne olduğunu şık bilgi kartında görsün.',
+    '5. SÜREKLİLİK: Yeni eklediğin en son görev tamamlandığında da yine `StudyGameSDK.completeStage(yeniSonId, { isFinalStage: true, ... })` çağır ve oyunu DURDURMA; böylece bir sonraki taze ajan döngüsü kesintisiz devam edebilsin.',
+    '6. `onBeforeReload`, `saveCheckpoint`, `trackEvent`, `recordAttempt` kancalarını eksiksiz koru.',
     '',
     SDK_CONTRACT_SPEC,
     ...resourceLines,

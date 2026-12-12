@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   FileText,
@@ -218,6 +218,13 @@ export default function App() {
   const sandboxRef = useRef<SandboxHandle>(null);
   const gameStudioRef = useRef<GameStudioHandle>(null);
   const resourceViewerRef = useRef<ResourceViewerHandle>(null);
+  const stageHeaderRef = useRef<HTMLElement | null>(null);
+  const stageHeaderLeftRef = useRef<HTMLDivElement | null>(null);
+  const stageHeaderRightRef = useRef<HTMLDivElement | null>(null);
+  const expandedHeaderWidthRef = useRef<number>(0);
+  const [compactStageHeader, setCompactStageHeader] = useState(false);
+  const compactStageHeaderRef = useRef(compactStageHeader);
+  compactStageHeaderRef.current = compactStageHeader;
   const whiteboardSaveTimer = useRef<number | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const quickStreamAbortRef = useRef<AbortController | null>(null);
@@ -1431,7 +1438,66 @@ export default function App() {
     attachToActiveQuickTurn(activeWorkspace.id, res.activeSessionId, res.activeTurn);
   };
 
-  const compactStageHeader = leftOpen && rightOpen;
+  const measureStageHeaderFit = useCallback(() => {
+    const headerEl = stageHeaderRef.current;
+    const leftEl = stageHeaderLeftRef.current;
+    const rightEl = stageHeaderRightRef.current;
+    if (!headerEl || !leftEl || !rightEl) return;
+
+    const available = headerEl.clientWidth;
+    if (available <= 0) return;
+
+    if (!compactStageHeaderRef.current) {
+      // Currently expanded: measure exact single-line width (px-3 = 24px + min 12px gap)
+      const needed = Math.ceil(leftEl.scrollWidth + rightEl.scrollWidth + 36);
+      expandedHeaderWidthRef.current = needed;
+      if (needed > available) {
+        setCompactStageHeader(true);
+      }
+    } else {
+      // Currently compact: expand back only when there is clear room (+16px hysteresis avoids flicker)
+      const required = expandedHeaderWidthRef.current;
+      if (required > 0 && available >= required + 16) {
+        setCompactStageHeader(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const headerEl = stageHeaderRef.current;
+    if (!headerEl) return;
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        measureStageHeaderFit();
+      });
+      ro.observe(headerEl);
+    }
+    window.addEventListener('resize', measureStageHeaderFit);
+    if (document.fonts && document.fonts.ready) {
+      void document.fonts.ready.then(() => measureStageHeaderFit());
+    }
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measureStageHeaderFit);
+    };
+  }, [measureStageHeaderFit]);
+
+  useLayoutEffect(() => {
+    measureStageHeaderFit();
+  }, [
+    measureStageHeaderFit,
+    compactStageHeader,
+    resources.length,
+    activeTab,
+    quickHasUnread,
+    gameBackgroundBusy,
+    leftOpen,
+    rightOpen,
+    leftWidth,
+    rightWidth,
+  ]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -1508,16 +1574,20 @@ export default function App() {
       <main className="relative flex min-w-0 flex-1 flex-col bg-slate-950">
         {/* Stage Tab Bar */}
         <header
-          className={`flex flex-wrap items-center justify-between border-b border-slate-800/90 bg-slate-900/80 py-2 ${
+          ref={stageHeaderRef}
+          className={`flex flex-nowrap items-center justify-between overflow-hidden border-b border-slate-800/90 bg-slate-900/80 py-2 ${
             compactStageHeader ? 'gap-1.5 px-2.5' : 'gap-2 px-3'
           }`}
         >
-          <div className={`flex items-center ${compactStageHeader ? 'gap-1.5' : 'gap-2'}`}>
+          <div
+            ref={stageHeaderLeftRef}
+            className={`flex shrink-0 items-center ${compactStageHeader ? 'gap-1.5' : 'gap-2'}`}
+          >
             <button
               type="button"
               onClick={() => setLeftOpen((o) => !o)}
               title={leftOpen ? 'Sol menüyü gizle' : 'Sol menüyü göster'}
-              className={`rounded-lg border p-1.5 transition ${
+              className={`shrink-0 rounded-lg border p-1.5 transition ${
                 leftOpen
                   ? 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-indigo-500 hover:text-white'
                   : 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
@@ -1526,7 +1596,7 @@ export default function App() {
               <PanelLeft className="h-4 w-4" />
             </button>
 
-            <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 ring-1 ring-slate-800">
+            <div className="flex shrink-0 items-center gap-1 rounded-xl bg-slate-950 p-1 ring-1 ring-slate-800">
             <button
               type="button"
               onClick={() => {
@@ -1535,7 +1605,7 @@ export default function App() {
               }}
               title="Etkileşimli Sahne"
               aria-label="Etkileşimli Sahne"
-              className={`flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
               } ${
                 activeTab === 'artifact'
@@ -1559,7 +1629,7 @@ export default function App() {
               }}
               title={`Kaynaklar (${resources.length})`}
               aria-label={`Kaynaklar (${resources.length})`}
-              className={`flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
               } ${
                 activeTab === 'resource'
@@ -1579,7 +1649,7 @@ export default function App() {
               }}
               title="Ortak Tahta"
               aria-label="Ortak Tahta"
-              className={`flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
               } ${
                 activeTab === 'whiteboard'
@@ -1599,7 +1669,7 @@ export default function App() {
               }}
               title="Alıştırma"
               aria-label="Alıştırma"
-              className={`flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
               } ${
                 activeTab === 'quiz'
@@ -1622,7 +1692,7 @@ export default function App() {
               }}
               title="3B Oyun Modu"
               aria-label="Oyun Modu"
-              className={`relative flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+              className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'
               } ${
                 activeTab === 'game'
@@ -1635,17 +1705,19 @@ export default function App() {
               {gameBackgroundBusy && activeTab !== 'game' && (
                 <span
                   aria-label="Oyun arka planda güncelleniyor"
-                  className="h-2 w-2 animate-pulse rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/80"
+                  className={`h-2 w-2 animate-pulse rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/80 ${
+                    compactStageHeader ? 'absolute -top-0.5 -right-0.5' : ''
+                  }`}
                 />
               )}
             </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div ref={stageHeaderRightRef} className="flex shrink-0 items-center gap-1.5">
             <DesktopVersionButton compact={compactStageHeader} />
             {/* Hızlı Chat Controls (left of the icon-only Annotate button) */}
-            <div className="flex items-center gap-1 rounded-xl bg-slate-950/90 p-0.5 ring-1 ring-slate-800">
+            <div className="flex shrink-0 items-center gap-1 rounded-xl bg-slate-950/90 p-0.5 ring-1 ring-slate-800">
               <button
                 type="button"
                 onClick={() => {
@@ -1658,7 +1730,7 @@ export default function App() {
                 title={quickChatOpen ? "Hızlı Chat'i gizle" : "Hızlı Chat'i aç"}
                 aria-label="Hızlı Chat"
                 aria-expanded={quickChatOpen}
-                className={`relative flex items-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                   compactStageHeader ? 'p-1' : 'px-2.5 py-1'
                 } ${
                   quickChatOpen
@@ -1687,7 +1759,7 @@ export default function App() {
                 onClick={() => void handleCreateQuickSession()}
                 title="Yeni Hızlı Sohbet (temiz bağlam)"
                 aria-label="Yeni Hızlı Sohbet"
-                className="flex items-center justify-center rounded-lg p-1 text-slate-300 transition hover:bg-amber-500/20 hover:text-amber-200"
+                className="flex shrink-0 items-center justify-center rounded-lg p-1 text-slate-300 transition hover:bg-amber-500/20 hover:text-amber-200"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" />
               </button>
@@ -1700,7 +1772,7 @@ export default function App() {
                 onClick={() => void handleStartAnnotate()}
                 title="Elle İşaretle & Sor (Hızlı Chat)"
                 aria-label="Elle İşaretle & Sor"
-                className="flex items-center justify-center rounded-lg bg-gradient-to-r from-rose-500/25 to-indigo-500/25 p-1.5 text-rose-200 ring-1 ring-rose-500/40 transition hover:from-rose-500/35 hover:to-indigo-500/35 hover:text-white"
+                className="flex shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-rose-500/25 to-indigo-500/25 p-1.5 text-rose-200 ring-1 ring-rose-500/40 transition hover:from-rose-500/35 hover:to-indigo-500/35 hover:text-white"
               >
                 <Pencil className="h-4 w-4 text-rose-300" />
               </button>
@@ -1710,7 +1782,7 @@ export default function App() {
               type="button"
               onClick={() => setRightOpen((o) => !o)}
               title={rightOpen ? 'Sağ sohbet panelini gizle' : 'Sağ sohbet panelini göster'}
-              className={`rounded-lg border p-1.5 transition ${
+              className={`shrink-0 rounded-lg border p-1.5 transition ${
                 rightOpen
                   ? 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-indigo-500 hover:text-white'
                   : 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'

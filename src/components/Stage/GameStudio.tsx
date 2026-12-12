@@ -115,6 +115,21 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
     const [fullscreen, setFullscreen] = useState(false);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
+    const toolbarRef = useRef<HTMLDivElement | null>(null);
+    const [compactToolbar, setCompactToolbar] = useState(false);
+
+    useEffect(() => {
+      const el = toolbarRef.current;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const update = () => {
+        const w = el.clientWidth;
+        if (w > 0) setCompactToolbar(w < 780);
+      };
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, []);
 
     // Live telemetry & checkpoint buffers
     const pendingEventsRef = useRef<
@@ -759,23 +774,26 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         }`}
       >
         {/* Top Game Studio Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/95 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <div
+          ref={toolbarRef}
+          className="flex flex-nowrap items-center justify-between gap-2 overflow-hidden border-b border-slate-800/90 bg-slate-900/95 px-3 py-2"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35">
               <Gamepad2 className="h-4 w-4" />
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <h3 className="truncate text-xs font-bold text-slate-100">
                   {game?.title || `${workspace.title} — 3B Oyun Modu`}
                 </h3>
                 {game && (
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                  <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
                     v{game.version}
                   </span>
                 )}
-                {game && (
-                  <span className="hidden items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300 sm:inline-flex">
+                {game && !compactToolbar && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300">
                     {game.environmentType === 'outdoor' ? (
                       <Trees className="h-3 w-3 text-emerald-400" />
                     ) : game.environmentType === 'hybrid' ? (
@@ -787,27 +805,27 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                   </span>
                 )}
                 {game && totalStages > 0 && (
-                  <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200 ring-1 ring-indigo-500/30">
-                    {completedCount}/{totalStages} Görev
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200 ring-1 ring-indigo-500/30">
+                    {completedCount}/{totalStages}{compactToolbar ? '' : ' Görev'}
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
             {/* Independent Game AI Model Selector */}
             {agyStatus?.models && agyStatus.models.length > 0 && (
               <div
-                className="flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-1"
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-1"
                 title="Oyun Modu için AI modeli (ana sohbetten bağımsız)"
               >
-                <Cpu className="h-3 w-3 text-emerald-400" />
+                <Cpu className="h-3 w-3 shrink-0 text-emerald-400" />
                 <select
                   aria-label="Oyun Modu AI Modeli"
                   value={selectedGameModel}
                   onChange={(e) => onChangeGameModel(e.target.value)}
-                  className="max-w-[145px] bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none"
+                  className={`${compactToolbar ? 'max-w-[105px]' : 'max-w-[145px]'} bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none`}
                 >
                   <option value="" className="bg-slate-900 text-slate-300">
                     Varsayılan Model
@@ -828,24 +846,28 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                   disabled={Boolean(activeJob)}
                   onClick={() => void startEvolve('Kullanıcı yeni özellik ve bölüm genişletmesi istedi.')}
                   title="Oynanışını analiz ettirip oyuna yeni özellik/bölüm eklet (yeni arka plan ajanı)"
-                  className="flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 ring-1 ring-emerald-500/40 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                  className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-500/20 text-xs font-semibold text-emerald-200 ring-1 ring-emerald-500/40 transition hover:bg-emerald-500/30 disabled:opacity-50 ${
+                    compactToolbar ? 'p-1.5' : 'px-2.5 py-1.5'
+                  }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Geliştir</span>
+                  {!compactToolbar && <span>Geliştir</span>}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setDrawerOpen((o) => !o)}
                   title="Oynanış Analizi & Ajan Değerlendirmeleri"
-                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border text-xs font-medium transition ${
+                    compactToolbar ? 'p-1.5' : 'px-2.5 py-1.5'
+                  } ${
                     drawerOpen
                       ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-100'
                       : 'border-slate-700/80 bg-slate-800/80 text-slate-200 hover:bg-slate-800'
                   }`}
                 >
                   <BarChart3 className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">Analiz</span>
+                  {!compactToolbar && <span>Analiz</span>}
                 </button>
 
                 <button
