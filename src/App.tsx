@@ -1690,7 +1690,7 @@ export default function App() {
                 setActiveTab('game');
                 setAnnotating(false);
               }}
-              title="3B Oyun Modu"
+              title="Oyun Modu"
               aria-label="Oyun Modu"
               className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold transition ${
                 compactStageHeader ? 'p-1.5' : 'px-3 py-1.5'

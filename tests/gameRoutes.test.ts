@@ -169,4 +169,88 @@ describe('Game Mode API routes & fresh agent lifecycle', () => {
     const afterDel = await request(app).get(`/api/workspaces/${ws.id}/game`);
     expect(afterDel.body.game).toBeNull();
   });
+
+  it('isolates games, remembers design and expires only completed stage instructions', async () => {
+    const prompts: string[] = [];
+    let fail = false;
+    const { app, store } = await createApp({
+      dataDir: tmpDir, seedDemo: false,
+      gameAgentRunner: async (_, options) => {
+        prompts.push(options.prompt);
+        const response = makeMockAgentResponse(2).replace('"environmentType"', '"genre":"Bulmaca","scope":"stage","stageId":"stage-1","environmentType"')
+          .replace(/import \* as THREE[\s\S]*?<\/script>/, 'window.StudyGameSDK.getInitialState();</script>');
+        return { response: fail ? 'invalid' : response, durationSeconds: 1 };
+      },
+    });
+    const ws = await store.createWorkspace({ title: 'Ders başlığı', subject: 'Fizik' });
+    const base = '/api/workspaces/' + ws.id + '/games';
+    const client = request(app);
+    const first = await client.post(base).send({ prompt: 'Ders dışı bir bulmaca' });
+    expect(first.text).toContain('event: done');
+    expect(prompts[0]).not.toContain('Ders başlığı');
+    const second = await client.post(base).send({ prompt: 'Bulmaca' });
+    expect(prompts[1]).toContain('Fizik');
+    const a = base + '/' + first.headers['x-game-id'];
+    const b = base + '/' + second.headers['x-game-id'];
+    expect((await client.get(base)).body.games).toHaveLength(2);
+    await client.patch(a).send({ title: 'Ada' }).expect(200);
+    await client.post(a + '/evolve').send({ instruction: 'Ekonomi ekle', scope: 'persistent' });
+    await client.post(a + '/evolve').send({ instruction: 'Sis olsun', scope: 'auto' });
+    expect(prompts.at(-1)).toContain('Ekonomi ekle');
+    expect(prompts.at(-1)).toContain('games/' + first.headers['x-game-id'] + '/current.html');
+    expect((await client.get(a)).body.game.design.instructions).toHaveLength(2);
+    await client.post(a + '/telemetry').send({ completedStageIds: ['stage-1'], checkpoint: { score: 90 } }).expect(200);
+    fail = true;
+    const repair = await client.post(a + '/repair').send({ runtimeError: 'test' });
+    expect(repair.text).toContain('event: error');
+    expect(prompts.at(-1)).not.toContain('Sis olsun');
+    expect(prompts.at(-1)).toContain('Ekonomi ekle');
+    expect((await client.get(a)).body.game).toMatchObject({ title: 'Ada', version: 3, checkpoint: { score: 90 } });
+    expect((await client.get(b)).body.game).toMatchObject({ version: 1, checkpoint: { score: 0 } });
+    await client.delete(a).expect(200);
+    expect((await client.get(base)).body.games).toHaveLength(1);
+    await client.get(b).expect(200);
+  });
+
+  it('keeps legacy saves visible and runs independent jobs while switching games', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const prompts: string[] = [];
+    const { app, store } = await createApp({
+      dataDir: tmpDir, seedDemo: false,
+      gameAgentRunner: async (_, options) => {
+        prompts.push(options.prompt);
+        if (options.prompt.includes('Gece modu')) {
+          started();
+          await gate;
+        }
+        return { response: makeMockAgentResponse(1), durationSeconds: 1 };
+      },
+    });
+    const ws = await store.createWorkspace({ title: 'Fizik', subject: 'Fizik' });
+    const base = '/api/workspaces/' + ws.id + '/game';
+    const client = request(app);
+    await client.post(base + '/generate').send({});
+    const created = await client.post(base + 's').send({ prompt: '  ' });
+    expect(prompts[1]).toBe(prompts[0]);
+    const current = base + 's/' + created.headers['x-game-id'];
+    const job = client.post(current + '/evolve').send({ instruction: 'Gece modu' }).then(r => r.text);
+    await running;
+    try {
+      expect((await client.get(base + 's')).body.games).toEqual(expect.arrayContaining([
+        expect.objectContaining({ gameId: 'legacy', busy: false }),
+        expect.objectContaining({ gameId: created.headers['x-game-id'], busy: true }),
+      ]));
+      await client.post(base + 's/legacy/telemetry').send({ checkpoint: { score: 50 } }).expect(200);
+      await client.post(current + '/telemetry').send({ checkpoint: { score: 15 } }).expect(200);
+      await client.post(base + 's/legacy/evolve').send({});
+    } finally {
+      release();
+    }
+    expect(await job).toContain('event: done');
+    expect((await client.get(current)).body.game).toMatchObject({ version: 2, checkpoint: { score: 15 } });
+    expect((await client.get(base)).body.game).toMatchObject({ version: 2, checkpoint: { score: 50 } });
+  });
 });

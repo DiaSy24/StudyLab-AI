@@ -144,6 +144,10 @@ function normalizeManifest(
 
   return {
     title,
+    genre: typeof raw?.genre === 'string' ? raw.genre.trim().slice(0, 60) : undefined,
+    independent: raw?.independent === true,
+    scope: raw?.scope === 'stage' || raw?.scope === 'persistent' ? raw.scope : undefined,
+    stageId: typeof raw?.stageId === 'string' ? raw.stageId : undefined,
     environmentType,
     environmentSummary,
     difficultyLevel,
@@ -165,6 +169,7 @@ function normalizeManifest(
 export function parseGameAgentResponse(
   rawResponse: string,
   fallbackTitle = '3B Öğrenme Dünyası',
+  flexible = false,
 ): ParsedGameOutput {
   const warnings: string[] = [];
 
@@ -187,7 +192,7 @@ export function parseGameAgentResponse(
 
   if (!htmlRaw || htmlRaw.length < 120) {
     throw new Error(
-      'Yapay zeka geçerli bir 3B oyun HTML çıktısı (`study-game-html`) üretmedi.',
+      'Yapay zeka geçerli bir oyun HTML çıktısı (`study-game-html`) üretmedi.',
     );
   }
 
@@ -197,10 +202,13 @@ export function parseGameAgentResponse(
   if (!/<script\b/i.test(sanitized.html)) {
     throw new Error('Üretilen oyun dosyasında çalıştırılabilir `<script>` bloğu bulunamadı.');
   }
-  if (!/three/i.test(sanitized.html)) {
+  if (!flexible && !/three/i.test(sanitized.html)) {
     throw new Error('Üretilen oyun Three.js içermiyor.');
   }
 
+  if (flexible && !/StudyGameSDK/.test(sanitized.html)) {
+    throw new Error('Oyun kayıt bağlantısı (StudyGameSDK) eksik.');
+  }
   const parsedManifestObj = manifestRaw ? tryParseJson<Record<string, unknown>>(manifestRaw) : null;
   if (!parsedManifestObj) {
     warnings.push('Oyun manifest JSON bloğu ayrıştırılamadı; varsayılan görev listesi kullanıldı.');

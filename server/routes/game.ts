@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { writeSseEvent } from '../services/activeTurnManager.js';
@@ -14,11 +17,14 @@ function initSseHeaders(res: Response): void {
 }
 
 const generateSchema = z.object({
+  prompt: z.string().trim().max(6000).optional(),
   model: z.string().max(120).nullable().optional(),
   selectedResourceIds: z.array(z.string()).optional(),
 });
 
 const evolveSchema = z.object({
+  instruction: z.string().trim().max(4000).optional(),
+  scope: z.enum(['auto', 'persistent', 'stage']).optional(),
   model: z.string().max(120).nullable().optional(),
   selectedResourceIds: z.array(z.string()).optional(),
   reason: z.string().max(300).optional(),
@@ -103,10 +109,80 @@ export function createGameRouter(
     runAgent: opts?.runAgent,
   });
 
+  const legacy = { gameStore, orchestrator };
+  const sessions = new Map<string, typeof legacy>();
+  function session(gameId: string) {
+    if (gameId === 'legacy') return legacy;
+    let item = sessions.get(gameId);
+    if (!item) {
+      const store = new GameStore(workspaceStore, gameId);
+      item = { gameStore: store, orchestrator: new GameOrchestrator(workspaceStore, store, opts) };
+      sessions.set(gameId, item);
+    }
+    return item;
+  }
+
+  const collection = '/workspaces/:id/games';
+  const itemPath = collection + '/:gameId';
+  router.get(collection, async (req, res) => {
+    const id = req.params.id;
+    if (!await workspaceStore.getWorkspace(id)) {
+      res.sendStatus(404);
+      return;
+    }
+    const dir = path.join(workspaceStore.getWorkspaceDir(id), 'games');
+    const ids = new Set(['legacy', ...(await fs.readdir(dir).catch((err) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    })).filter((key: string) => z.string().uuid().safeParse(key).success)]);
+    for (const [key, value] of sessions) {
+      if (value.orchestrator.getActiveJob(id)) ids.add(key);
+    }
+    const games = await Promise.all([...ids].map(async gameId => {
+      const svc = session(gameId);
+      const busy = Boolean(svc.orchestrator.getActiveJob(id));
+      const game = await svc.gameStore.getGameState(id);
+      if (!game && !busy) return null;
+      return {
+        gameId, busy, title: game?.title || 'Oyun oluşturuluyor…',
+        genre: game?.design?.genre || '3B Keşif', version: game?.version || 0,
+        completed: game?.stages.filter(s => s.completed).length || 0, total: game?.stages.length || 0,
+      };
+    }));
+    res.json({ games: games.filter(Boolean) });
+  });
+
+  router.use(itemPath, async (req, res, next) => {
+    const id = String(req.params.id);
+    const gameId = String(req.params.gameId).toLowerCase();
+    if ((gameId !== 'legacy' && !z.string().uuid().safeParse(gameId).success)
+      || !await workspaceStore.getWorkspace(id)) {
+      res.sendStatus(404);
+      return;
+    }
+    const svc = session(gameId);
+    if (!svc.orchestrator.getActiveJob(id) && !await svc.gameStore.getGameState(id)) {
+      res.sendStatus(404);
+      return;
+    }
+    res.locals.session = svc;
+    next();
+  });
+
+  router.patch(itemPath, async (req, res) => {
+    const title = z.string().trim().min(1).max(100).safeParse(req.body?.title);
+    if (!title.success) {
+      res.sendStatus(400);
+      return;
+    }
+    res.json({ game: await session(String(req.params.gameId).toLowerCase()).gameStore.rename(String(req.params.id), title.data) });
+  });
+
   // Get current game state, HTML, and any active background job
-  router.get('/workspaces/:id/game', async (req, res, next) => {
+  router.get(['/workspaces/:id/game', itemPath], async (req, res, next) => {
     try {
       const workspaceId = String(req.params.id);
+      const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
       const ws = await workspaceStore.getWorkspace(workspaceId);
       if (!ws) {
         res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -127,8 +203,9 @@ export function createGameRouter(
   });
 
   // Re-attach to an in-progress generation / evolution / repair job via SSE
-  router.get('/workspaces/:id/game/stream', async (req, res) => {
+  router.get(['/workspaces/:id/game/stream', itemPath + '/stream'], async (req, res) => {
     const workspaceId = String(req.params.id);
+    const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
     const ws = await workspaceStore.getWorkspace(workspaceId);
     if (!ws) {
       res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -142,9 +219,10 @@ export function createGameRouter(
     }
   });
 
-  // Generate initial 3D first-person game (fresh agent session)
-  router.post('/workspaces/:id/game/generate', async (req, res) => {
+  // Generate a new game (fresh agent session)
+  router.post(['/workspaces/:id/game/generate', collection], async (req, res) => {
     const workspaceId = String(req.params.id);
+
     const ws = await workspaceStore.getWorkspace(workspaceId);
     if (!ws) {
       res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -156,11 +234,25 @@ export function createGameRouter(
       return;
     }
 
+    const creating = /\/games\/?$/i.test(req.path);
+    const requestedId = creating ? req.body?.gameId ?? randomUUID() : 'legacy';
+    if (creating && !z.string().uuid().safeParse(requestedId).success) {
+      res.sendStatus(400);
+      return;
+    }
+    const gameId = String(requestedId).toLowerCase();
+    const { gameStore, orchestrator } = session(gameId);
+    if (creating && (await gameStore.getGameState(workspaceId) || orchestrator.getActiveJob(workspaceId))) {
+      res.sendStatus(409);
+      return;
+    }
+    res.setHeader('X-Game-Id', gameId);
     initSseHeaders(res);
     try {
       await orchestrator.startJob({
         workspaceId,
         mode: 'generate',
+        prompt: parsed.data.prompt,
         model: parsed.data.model,
         selectedResourceIds: parsed.data.selectedResourceIds,
         res,
@@ -174,9 +266,10 @@ export function createGameRouter(
   });
 
   // Save gameplay telemetry and player checkpoint
-  router.post('/workspaces/:id/game/telemetry', async (req, res, next) => {
+  router.post(['/workspaces/:id/game/telemetry', itemPath + '/telemetry'], async (req, res, next) => {
     try {
       const workspaceId = String(req.params.id);
+      const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
       const ws = await workspaceStore.getWorkspace(workspaceId);
       if (!ws) {
         res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -199,8 +292,9 @@ export function createGameRouter(
   });
 
   // Trigger a fresh background agent to evaluate gameplay and evolve the game seamlessly
-  router.post('/workspaces/:id/game/evolve', async (req, res) => {
+  router.post(['/workspaces/:id/game/evolve', itemPath + '/evolve'], async (req, res) => {
     const workspaceId = String(req.params.id);
+    const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
     const ws = await workspaceStore.getWorkspace(workspaceId);
     if (!ws) {
       res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -236,6 +330,8 @@ export function createGameRouter(
       await orchestrator.startJob({
         workspaceId,
         mode: 'evolve',
+        instruction: parsed.data.instruction,
+        scope: parsed.data.scope,
         model: parsed.data.model,
         selectedResourceIds: parsed.data.selectedResourceIds,
         reason: parsed.data.reason,
@@ -250,8 +346,9 @@ export function createGameRouter(
   });
 
   // Repair runtime JS/WebGL error with a fresh agent session
-  router.post('/workspaces/:id/game/repair', async (req, res) => {
+  router.post(['/workspaces/:id/game/repair', itemPath + '/repair'], async (req, res) => {
     const workspaceId = String(req.params.id);
+    const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
     const ws = await workspaceStore.getWorkspace(workspaceId);
     if (!ws) {
       res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
@@ -281,16 +378,18 @@ export function createGameRouter(
   });
 
   // Abort active game agent job
-  router.post('/workspaces/:id/game/abort', async (req, res) => {
+  router.post(['/workspaces/:id/game/abort', itemPath + '/abort'], async (req, res) => {
     const workspaceId = String(req.params.id);
+    const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
     const aborted = orchestrator.abort(workspaceId);
     res.json({ aborted });
   });
 
   // Rollback to a previous saved version
-  router.post('/workspaces/:id/game/rollback', async (req, res, next) => {
+  router.post(['/workspaces/:id/game/rollback', itemPath + '/rollback'], async (req, res, next) => {
     try {
       const workspaceId = String(req.params.id);
+      const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
       const parsed = rollbackSchema.safeParse(req.body || {});
       if (!parsed.success) {
         res.status(400).json({ error: 'Geçerli bir sürüm numarası gerekli.' });
@@ -309,15 +408,19 @@ export function createGameRouter(
   });
 
   // Reset / delete game data for this workspace
-  router.delete('/workspaces/:id/game', async (req, res, next) => {
+  router.delete(['/workspaces/:id/game', itemPath], async (req, res, next) => {
     try {
       const workspaceId = String(req.params.id);
+      const { gameStore, orchestrator }: typeof legacy = res.locals.session || legacy;
       const ws = await workspaceStore.getWorkspace(workspaceId);
       if (!ws) {
         res.status(404).json({ error: 'Çalışma alanı bulunamadı.' });
         return;
       }
-      orchestrator.abort(workspaceId);
+      if (orchestrator.getActiveJob(workspaceId)) {
+        res.status(409).json({ error: 'Önce devam eden işlemi durdur.' });
+        return;
+      }
       await gameStore.resetGame(workspaceId);
       res.json({ ok: true });
     } catch (err) {

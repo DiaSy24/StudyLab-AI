@@ -86,24 +86,37 @@ export function createEmptyTelemetrySummary(): GameTelemetrySummary {
 export class GameStore {
   private readonly writeQueues = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly workspaceStore: WorkspaceStore) {}
+  constructor(private readonly workspaceStore: WorkspaceStore, readonly gameId = 'legacy') {
+    if (gameId !== 'legacy' && !/^[a-f0-9-]{36}$/i.test(gameId)) throw new Error('Geçersiz oyun kimliği');
+  }
+
+  get folder() {
+    return this.gameId === 'legacy' ? 'game' : 'games/' + this.gameId;
+  }
+
+  async rename(workspaceId: string, title: string) {
+    return this.withWorkspaceLock(workspaceId, async () => {
+      const existing = await this.getGameState(workspaceId);
+      if (!existing) return null;
+      const updated = { ...existing, title, customTitle: title };
+      await writeJsonAtomic(this.getStatePath(workspaceId), updated);
+      return updated;
+    });
+  }
 
   private withWorkspaceLock<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.writeQueues.get(workspaceId) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(fn);
-    this.writeQueues.set(
-      workspaceId,
-      next.finally(() => {
-        if (this.writeQueues.get(workspaceId) === next) {
-          this.writeQueues.delete(workspaceId);
-        }
-      }),
-    );
+    this.writeQueues.set(workspaceId, next);
+    const cleanup = () => {
+      if (this.writeQueues.get(workspaceId) === next) this.writeQueues.delete(workspaceId);
+    };
+    void next.then(cleanup, cleanup);
     return next;
   }
 
   getGameDir(workspaceId: string): string {
-    return path.join(this.workspaceStore.getWorkspaceDir(workspaceId), 'game');
+    return path.join(this.workspaceStore.getWorkspaceDir(workspaceId), this.folder);
   }
 
   private getStatePath(workspaceId: string): string {
@@ -129,7 +142,8 @@ export class GameStore {
   }
 
   async getGameState(workspaceId: string): Promise<GameProjectState | null> {
-    return readJson<GameProjectState | null>(this.getStatePath(workspaceId), null);
+    const game = await readJson<GameProjectState | null>(this.getStatePath(workspaceId), null);
+    return game && { ...game, gameId: this.gameId };
   }
 
   async getGameHtml(workspaceId: string, version?: number): Promise<string | null> {
@@ -170,6 +184,7 @@ export class GameStore {
   async saveNewVersion(
     workspaceId: string,
     input: {
+      design?: GameProjectState['design'];
       html: string;
       manifest: GameManifest;
       evaluation: Omit<GameEvaluationRecord, 'version' | 'createdAt'>;
@@ -181,7 +196,7 @@ export class GameStore {
     const existing = await this.getGameState(workspaceId);
     const now = new Date().toISOString();
 
-    const nextVersion = existing ? existing.version + 1 : 1;
+    const nextVersion = existing ? Math.max(existing.version, ...existing.availableVersions) + 1 : 1;
     const prevCompletedSet = new Set(
       input.preserveCheckpoint && existing
         ? [
@@ -230,14 +245,20 @@ export class GameStore {
       workspaceId,
       version: nextVersion,
       availableVersions,
-      title: input.manifest.title,
+      gameId: this.gameId,
+      customTitle: existing?.customTitle,
+      title: existing?.customTitle || input.manifest.title,
+      design: input.design && {
+        ...input.design,
+        instructions: input.design.instructions.filter(i => !i.stageId || !prevCompletedSet.has(i.stageId)),
+      },
       environmentType: input.manifest.environmentType,
       environmentSummary: input.manifest.environmentSummary,
       difficultyLevel: input.manifest.difficultyLevel,
       status: 'ready',
       createdAt: existing?.createdAt || now,
       updatedAt: now,
-      currentHtmlPath: 'game/current.html',
+      currentHtmlPath: this.folder + '/current.html',
       stages: mergedStages,
       evaluations: [...(existing?.evaluations || []), evalRecord],
       checkpoint,
@@ -247,8 +268,9 @@ export class GameStore {
 
     await Promise.all([
       writeTextAtomic(this.getVersionHtmlPath(workspaceId, nextVersion), input.html),
-      writeTextAtomic(this.getCurrentHtmlPath(workspaceId), input.html),
-      writeJsonAtomic(this.getStatePath(workspaceId), nextState),
+      writeJsonAtomic(this.getVersionHtmlPath(workspaceId, nextVersion) + '.json', {
+        manifest: input.manifest, design: nextState.design,
+      }),
       writeJsonAtomic(path.join(this.getGameDir(workspaceId), 'manifest.json'), {
         version: nextVersion,
         title: nextState.title,
@@ -260,6 +282,7 @@ export class GameStore {
       }),
     ]);
 
+    await this.commitCurrent(workspaceId, nextState, input.html);
     return nextState;
     });
   }
@@ -390,6 +413,10 @@ export class GameStore {
 
     const updatedState: GameProjectState = {
       ...existing,
+      design: existing.design && {
+        ...existing.design,
+        instructions: existing.design.instructions.filter(i => !i.stageId || !completedSet.has(i.stageId)),
+      },
       stages: nextStages,
       checkpoint: nextCheckpoint,
       telemetrySummary: summary,
@@ -469,37 +496,62 @@ export class GameStore {
     ]);
 
     return {
-      reportRelPath: 'game/telemetry-report.json',
-      manifestRelPath: 'game/manifest.json',
-      htmlRelPath: 'game/current.html',
+      reportRelPath: this.folder + '/telemetry-report.json',
+      manifestRelPath: this.folder + '/manifest.json',
+      htmlRelPath: this.folder + '/current.html',
     };
   }
 
+  private async commitCurrent(workspaceId: string, state: GameProjectState, html: string) {
+    const previous = await this.getGameHtml(workspaceId);
+    await writeTextAtomic(this.getCurrentHtmlPath(workspaceId), html);
+    try {
+      await writeJsonAtomic(this.getStatePath(workspaceId), state);
+    } catch (err) {
+      if (previous) await writeTextAtomic(this.getCurrentHtmlPath(workspaceId), previous);
+      throw err;
+    }
+  }
+
   async rollbackVersion(workspaceId: string, targetVersion: number): Promise<GameProjectState | null> {
+    return this.withWorkspaceLock(workspaceId, async () => {
     const existing = await this.getGameState(workspaceId);
     if (!existing) return null;
+    if (!existing.availableVersions.includes(targetVersion)) return null;
     const html = await this.getGameHtml(workspaceId, targetVersion);
     if (!html) return null;
 
+    const snapshot = await readJson<{ manifest: GameManifest; design?: GameProjectState['design'] } | null>(
+      this.getVersionHtmlPath(workspaceId, targetVersion) + '.json', null,
+    );
+    const completed = new Set(existing.checkpoint.completedStageIds);
     const updated: GameProjectState = {
       ...existing,
+      ...(snapshot && {
+        title: existing.customTitle || snapshot.manifest.title,
+        environmentType: snapshot.manifest.environmentType,
+        environmentSummary: snapshot.manifest.environmentSummary,
+        difficultyLevel: snapshot.manifest.difficultyLevel,
+        stages: snapshot.manifest.stages.map(stage => ({ ...stage, completed: completed.has(stage.id) })),
+        design: snapshot.design && {
+          ...snapshot.design,
+          instructions: snapshot.design.instructions.filter(i => !i.stageId || !completed.has(i.stageId)),
+        },
+      }),
       version: targetVersion,
       status: 'ready',
       lastError: undefined,
       updatedAt: new Date().toISOString(),
     };
 
-    await Promise.all([
-      writeTextAtomic(this.getCurrentHtmlPath(workspaceId), html),
-      writeJsonAtomic(this.getStatePath(workspaceId), updated),
-    ]);
+    await this.commitCurrent(workspaceId, updated, html);
 
     return updated;
+    });
   }
 
   async resetGame(workspaceId: string): Promise<void> {
     const dir = this.getGameDir(workspaceId);
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.mkdir(path.join(dir, 'versions'), { recursive: true });
+    await this.withWorkspaceLock(workspaceId, () => fs.rm(dir, { recursive: true, force: true }));
   }
 }

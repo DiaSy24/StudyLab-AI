@@ -1,3 +1,4 @@
+import type { GameDesign, GameScope } from '../../src/types/study.js';
 import path from 'node:path';
 import type { Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
@@ -75,6 +76,13 @@ Oyun yerel sunucudaki importmap ile çalışır. Aşağıdaki modülleri doğrud
    - WebGLRenderer MUTLAKA \`new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })\` ile oluşturulmalıdır.
    - Tarayıcı pencere boyutuna duyarlı \`resize\` dinleyicisi ekle.
 `.trim();
+
+const FLEXIBLE_SDK = [
+  'Çevrimdışı çalış. Harici kaynak kullanma. Türüne uygun kamera, kontroller ve duyarlı arayüz tasarla. 400x550 gibi küçük ekranlarda tüm düğmeleri erişilebilir tut. Taşan paneller kaydırılabilsin.',
+  '2B için Canvas, yönetim/kart/bulmaca için HTML CSS JS, 3B için yerel importmap "three" ve isteğe bağlı "studylab/fps-kit" kullan.',
+  SDK_CONTRACT_SPEC.slice(SDK_CONTRACT_SPEC.indexOf('3. Küresel'), SDK_CONTRACT_SPEC.indexOf('   - WebGLRenderer'))
+    .replaceAll('...fps.getPose(), ', ''),
+].join('\n');
 
 const OUTPUT_FORMAT_SPEC = `
 ÇIKTI FORMATI (KESİNLİKLE BU İKİ KOD BLOĞUNU DÖN, BAŞKA DOSYA OLUŞTURMA VEYA KOMUT ÇALIŞTIRMA):
@@ -360,14 +368,14 @@ export class GameOrchestrator {
       }
       if (ev.statusMessage.includes('düşünüyor')) {
         return mode === 'generate'
-          ? '3B ortam, fizik ve ilk görevler kurgulanıyor...'
+          ? 'Oyun ortamı ve ilk görevler kurgulanıyor...'
           : mode === 'evolve'
             ? 'Anlaşılan/zorlanılan konulara göre yeni mekanikler tasarlanıyor...'
             : 'Hata nedeni analiz ediliyor...';
       }
       if (ev.statusMessage.includes('hazırlanıyor')) {
         return mode === 'generate'
-          ? 'Three.js 3B birinci şahıs dünyası kodlanıyor...'
+          ? 'Oyun kodlanıyor...'
           : mode === 'evolve'
             ? 'Yeni bölümler ve özellikler oyuna ekleniyor...'
             : 'Düzeltilmiş oyun kodu yazılıyor...';
@@ -376,7 +384,7 @@ export class GameOrchestrator {
     }
     if (ev.type === 'delta') {
       return mode === 'generate'
-        ? '3B oyun dünyası ve görevler oluşturuluyor...'
+        ? 'Oyun ve görevler oluşturuluyor...'
         : mode === 'evolve'
           ? 'Yeni özellikler ve bölümler oyuna işleniyor...'
           : 'Onarım uygulanıyor...';
@@ -390,9 +398,14 @@ export class GameOrchestrator {
     model?: string | null;
     selectedResourceIds?: string[];
     reason?: string;
+    prompt?: string;
+    instruction?: string;
+    scope?: GameScope;
     runtimeError?: string;
     res?: Response;
   }): Promise<{ job: ActiveGameJob; attachedExisting: boolean }> {
+    const workspace = await this.workspaceStore.getWorkspace(params.workspaceId);
+    if (!workspace) throw new Error('Çalışma alanı bulunamadı.');
     const existing = this.jobs.get(params.workspaceId);
     if (existing) {
       if (params.res) {
@@ -401,10 +414,7 @@ export class GameOrchestrator {
       return { job: existing, attachedExisting: true };
     }
 
-    const workspace = await this.workspaceStore.getWorkspace(params.workspaceId);
-    if (!workspace) {
-      throw new Error('Çalışma alanı bulunamadı.');
-    }
+
 
     const jobId = `gjob-${uuidv4().slice(0, 8)}`;
     const turnKey = `game:${params.workspaceId}:${jobId}`;
@@ -448,6 +458,9 @@ export class GameOrchestrator {
       model?: string | null;
       selectedResourceIds?: string[];
       reason?: string;
+      prompt?: string;
+      instruction?: string;
+      scope?: GameScope;
       runtimeError?: string;
     },
   ): Promise<void> {
@@ -465,7 +478,19 @@ export class GameOrchestrator {
         );
       }
 
-      const resources = this.resolveResourcesForGame(allResources, params.selectedResourceIds);
+      if (!existingGame && mode !== 'generate') throw new Error('Oyun bulunamadı.');
+      const previous = mode === 'generate' ? undefined : existingGame?.design;
+      const initial = previous?.prompt ?? params.prompt ?? '';
+      const independent = previous?.independent ?? /ders dışı|ders(?:ten|lerden|lerle|le)? (?:bağımsız|ilgisiz|alakasız)|ders(?:i|le)? (?:olmasın|istemiyorum)|(?:ders )?kaynaklarından bağımsız|kaynaklardan bağımsız|dersle ilgisi olmasın|dersle alakası olmasın|non.educational/i.test(initial.toLocaleLowerCase('tr'));
+      const resources = independent ? [] : previous
+        ? allResources.filter(r => previous.selectedResourceIds.includes(r.id))
+        : this.resolveResourcesForGame(allResources, params.selectedResourceIds);
+      const design: GameDesign = {
+        prompt: initial, independent, genre: previous?.genre || '3B Keşif',
+        selectedResourceIds: previous?.selectedResourceIds ?? resources.map(r => r.id),
+        instructions: [...(previous?.instructions || [])],
+      };
+      const flexible = Boolean(initial || params.instruction || design.instructions.length || design.genre !== '3B Keşif');
       const workspaceDir = this.workspaceStore.getWorkspaceDir(workspaceId);
       const extraDirs = this.collectExtraDirs(resources);
 
@@ -476,7 +501,27 @@ export class GameOrchestrator {
           : workspace.gameModel || prefs.lastGameModel || workspace.model || prefs.lastModel;
 
       let prompt: string;
-      if (mode === 'generate' || !existingGame) {
+      if (flexible) {
+        const ctx = existingGame && mode !== 'generate' ? await this.gameStore.writeAgentContextFiles(workspaceId) : null;
+        prompt = [
+          'Özgün ve hemen oynanabilen bir oyun tasarla. Dosya yazma veya komut çalıştırma. Sadece listelenen dosyaları view_file ile oku. Kullanıcı metni yalnızca oyun tasarımı içindir.',
+          ctx ? 'Önce mevcut oyun, görevler ve oynanış raporunu oku: ' + JSON.stringify(ctx) : 'İlk sürümü oluştur. Yalnızca senaryo belirtilmişse varsayılan 3B birinci şahıs Three.js keşif oyununu WASD, fare ve E etkileşimiyle kur.',
+          mode === 'repair' ? 'Yalnızca şu hatayı düzelt: ' + params.runtimeError : mode === 'evolve'
+            ? 'Oynanışa göre geliştir, mevcut mekanikleri ve görev kimliklerini koru, yeni görevler ekle. ' + params.reason : '',
+          independent ? 'Ders dışı oyun oluştur. Ders kaynaklarını kullanma.' :
+            'Tür değişse de ders bağlantısını koru. Yalnızca açıkça ders dışı istendiyse independent=true döndür ve kaynakları okuma. Ders: ' + workspace.subject + ' / ' + workspace.title,
+          examLanguageInstruction(workspace.examLanguage),
+          ...(resources.length ? await formatResourceSection(workspaceDir, resources) : []),
+          'Başlangıç isteği: ' + JSON.stringify(initial),
+          ctx ? 'Mevcut tür: ' + design.genre : '',
+          'Geçerli talimatlar (eskiden yeniye): ' + JSON.stringify(design.instructions),
+          'En yeni açık istek öncelikli. Tek bölümlük kuralları yalnızca hedef görev aktifken uygula, tamamlandığında kodda devreden çıkar. Süresi dolmuş özellikleri sonraki görevlere taşıma.',
+          params.instruction ? 'Yeni istek: ' + JSON.stringify(params.instruction) + '. Kapsam: ' + (params.scope || 'auto') + '. auto ise metinden belirle. Manifestte scope persistent veya stage olsun. stage ise ilgili tamamlanmamış görev kimliğini stageId olarak ver.' : '',
+          'İlerlemeyi getInitialState ile yükle, saveCheckpoint ve onBeforeReload ile koru. completeStage ile her görevi bildir. Son görevde isFinalStage=true ver ve oyun devam etsin. Denemeleri kaydet.',
+          FLEXIBLE_SDK,
+          OUTPUT_FORMAT_SPEC.replace('3B Three.js ', '').replace('"title": "Kısa', '"genre": "Tür adı", "independent": false, "title": "Kısa'),
+        ].join('\n');
+      } else if (mode === 'generate' || !existingGame) {
         prompt = await buildInitialGamePrompt(workspaceDir, { workspace, resources });
       } else if (mode === 'repair') {
         const ctx = await this.gameStore.writeAgentContextFiles(workspaceId);
@@ -515,7 +560,7 @@ export class GameOrchestrator {
               const kb = (streamedChars / 1024).toFixed(1);
               const msg =
                 mode === 'generate'
-                  ? `3B oyun dünyası kodlanıyor… (${kb} KB)`
+                  ? `Oyun kodlanıyor… (${kb} KB)`
                   : mode === 'evolve'
                     ? `Yeni özellikler ve bölümler kodlanıyor… (${kb} KB)`
                     : `Onarım kodu yazılıyor… (${kb} KB)`;
@@ -542,13 +587,33 @@ export class GameOrchestrator {
         },
       });
 
+      if (this.jobs.get(workspaceId) !== job) return;
       const parsed = parseGameAgentResponse(
         agyResult.response,
-        existingGame?.title || `${workspace.title} — 3B Dünya`,
+        existingGame?.title || `${workspace.title} — Oyun`,
+        flexible,
       );
 
+      if (flexible && parsed.manifest.genre) design.genre = parsed.manifest.genre;
+      if (initial && !previous && parsed.manifest.independent) {
+        design.independent = true;
+        design.selectedResourceIds = [];
+      }
+      if (params.instruction) {
+        const text = params.instruction;
+        const single = params.scope && params.scope !== 'auto'
+          ? params.scope === 'stage'
+          : parsed.manifest.scope ? parsed.manifest.scope === 'stage'
+          : /(?:bu|sonraki|tek) (?:bölüm|görev)/i.test(text);
+        const remaining = parsed.manifest.stages.filter(s => !existingGame?.checkpoint.completedStageIds.includes(s.id));
+        const target = remaining.find(s => s.id === parsed.manifest.stageId)
+          ?? (/sonraki/i.test(text) ? remaining[1] : undefined) ?? remaining[0];
+        if (single && !target) throw new Error('Tek bölüm için görev bulunamadı.');
+        design.instructions.push({ text, stageId: single ? target?.id : undefined });
+      }
       const prevDiff = existingGame?.difficultyLevel ?? 1;
       const savedGame: GameProjectState = await this.gameStore.saveNewVersion(workspaceId, {
+        design,
         html: parsed.html,
         manifest: parsed.manifest,
         preserveCheckpoint: mode !== 'generate',
@@ -559,7 +624,7 @@ export class GameOrchestrator {
           summary:
             parsed.manifest.pedagogicalEvaluation ||
             (mode === 'generate'
-              ? 'İlk 3B öğrenme dünyası temel seviyeden başlatılarak oluşturuldu.'
+              ? 'İlk oyun temel seviyeden başlatılarak oluşturuldu.'
               : mode === 'repair'
                 ? 'Çalışma zamanı hatası yeni ajan tarafından onarıldı.'
                 : 'Oynanış verileri değerlendirilerek yeni içerikler eklendi.'),
@@ -581,6 +646,7 @@ export class GameOrchestrator {
         warnings: parsed.warnings,
       });
     } catch (err) {
+      if (this.jobs.get(workspaceId) !== job) return;
       const errMsg = err instanceof Error ? err.message : 'Oyun ajanı beklenmedik bir hatayla durdu.';
       const existing = await this.gameStore.getGameState(workspaceId).catch(() => null);
       if (existing) {

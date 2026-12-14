@@ -21,14 +21,14 @@ import {
   Minimize2,
   Pencil,
   RefreshCw,
-  RotateCcw,
+  Library, Trash2, Plus,
   Sparkles,
   Square,
   Trees,
   Home,
   X,
 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api as workspaceApi, gameApi } from '../../lib/api';
 import {
   buildGameSandboxedDocument,
   type GameInitialBridgeState,
@@ -38,7 +38,7 @@ import type {
   GameActiveJobSnapshot,
   GameCheckpointState,
   GameEvaluationRecord,
-  GameJobMode,
+  GameJobMode, GameScope, GameSummary,
   GameProjectState,
   GameTelemetryEvent,
   Workspace,
@@ -73,10 +73,40 @@ function formatDuration(seconds: number): string {
   return m > 0 ? `${m} dk ${rem} sn` : `${rem} sn`;
 }
 
-export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
+const examples = {
+  '3B Keşif': 'Birinci şahıs olarak eski bir gözlemevinde başlayayım. Deneyleri tamamladıkça yeni odalar açılsın.',
+  '2B Platform': '2B platform oyunu tasarla. Adalar arasında zıplayarak parçaları toplayayım, doğru çözümlerle köprüler kurayım.',
+  'Simülasyon': 'Küçük bir atölyeyle başlayayım. Başarılı üretimle para kazanıp fabrikamı genişleteyim.',
+  'Strateji': 'Sıra tabanlı bir strateji oyunu kur. Sınırlı kaynakları yöneterek bir araştırma üssü inşa edeyim.',
+  'Bulmaca': 'Her bölümde yeni bir kural eklenen, parçaları sürükleyip birleştirdiğim mantık bulmacaları hazırla.',
+  'Macera': 'Kayıp bir araştırmacıyı arayayım. İpuçlarını takip edeyim ve seçimlerim hikâyenin sonunu değiştirsin.',
+};
+
+export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>((props, ref) => {
+  const id = props.workspace.id;
+  const key = 'studylab.lastGame.' + id;
+  const [selection, select] = useState<{ gameId: string; draft: boolean }>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    workspaceApi.listGames(id).then(({ games }) => {
+      if (cancelled) return;
+      const last = games.find(g => g.gameId === localStorage.getItem(key)) || games[0];
+      select({ gameId: last?.gameId ?? crypto.randomUUID(), draft: !last });
+    }).catch(err => { if (!cancelled) setError(String(err)); });
+    return () => { cancelled = true; };
+  }, [id, key]);
+  if (!selection) return <div className="p-6 text-sm text-slate-400">{error || 'Oyunlar yükleniyor…'}</div>;
+  return <GameSession {...props} {...selection} ref={ref} key={selection.gameId}
+    onSelect={gameId => select({ gameId: gameId ?? crypto.randomUUID(), draft: !gameId })} />;
+});
+
+const GameSession = forwardRef<GameStudioHandle, GameStudioProps & {
+  gameId: string; draft: boolean; onSelect: (id?: string) => void;
+}>(
   (
     {
-      workspace,
+      workspace, gameId, draft, onSelect,
       isActive,
       agyStatus,
       selectedGameModel,
@@ -91,7 +121,41 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
     const iframeRef = useRef<HTMLIFrameElement>(null);
     const frameContainerRef = useRef<HTMLDivElement>(null);
     const streamAbortRef = useRef<AbortController | null>(null);
-    const autoStartedRef = useRef(false);
+    const api = useMemo(() => gameApi(workspace.id, gameId), [workspace.id, gameId]);
+    const [prompt, setPrompt] = useState('');
+    const [instruction, setInstruction] = useState('');
+    const [scope, setScope] = useState<GameScope>('auto');
+    const [editing, setEditing] = useState(false);
+    const [library, setLibrary] = useState<GameSummary[] | null>(null);
+    const [action, setAction] = useState<{ id: string; title?: string }>();
+    const [libraryError, setLibraryError] = useState('');
+    const refreshLibrary = async () => {
+      try {
+        setLibraryError('');
+        setLibrary((await workspaceApi.listGames(workspace.id)).games);
+      } catch (err) { setLibraryError(String(err)); }
+    };
+    useEffect(() => {
+      if (!library?.some(g => g.busy)) return;
+      const timer = window.setTimeout(() => void refreshLibrary(), 3000);
+      return () => window.clearTimeout(timer);
+    }, [library]);
+    const saveAction = async () => {
+      if (!action) return;
+      try {
+        const target = gameApi(workspace.id, action.id);
+        if (action.title !== undefined) {
+          const title = action.title.trim();
+          await target.rename(title);
+          if (action.id === gameId) setGame(g => g && { ...g, title });
+        } else {
+          await target.resetGame();
+          if (action.id === gameId) return onSelect();
+        }
+        setAction(undefined);
+        await refreshLibrary();
+      } catch (err) { setLibraryError(String(err)); }
+    };
     const evolutionRequestedForVersionRef = useRef<number | null>(null);
 
     const [loadingInitial, setLoadingInitial] = useState(true);
@@ -114,7 +178,9 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
 
     const [fullscreen, setFullscreen] = useState(false);
     const [drawerOpen, setDrawerOpen] = useState(false);
-    const [confirmReset, setConfirmReset] = useState(false);
+    useEffect(() => {
+      if (game || activeJob) localStorage.setItem('studylab.lastGame.' + workspace.id, gameId);
+    }, [!!game, !!activeJob, gameId, workspace.id]);
     const toolbarRef = useRef<HTMLDivElement | null>(null);
     const [compactToolbar, setCompactToolbar] = useState(false);
 
@@ -186,6 +252,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         setEvolutionError(null);
         setBridgeState({
           version: nextGame.version,
+          customControls: Boolean(nextGame.design?.prompt),
           isEvolutionReload: Boolean(opts?.isEvolutionReload),
           evolutionSummary: opts?.evaluation?.summary,
           addedFeatures: opts?.evaluation?.addedFeatures,
@@ -247,7 +314,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         }
 
         try {
-          const res = await api.sendGameTelemetry(workspaceId, {
+          const res = await api.sendGameTelemetry({
             playtimeDeltaSeconds: playtimeDeltaSeconds > 0 ? playtimeDeltaSeconds : undefined,
             completedStageIds: extra?.completedStageIds,
             checkpoint,
@@ -262,7 +329,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
           unsubmittedPlaytimeRef.current += playtimeDeltaSeconds;
         }
       },
-      [game, workspaceId],
+      [!!game, api],
     );
 
     // Track active playtime while player is in the 3D world & periodically flush telemetry
@@ -301,7 +368,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
           }));
         },
         onSync: () => {
-          void api.getGame(workspaceId).then((res) => {
+          void api.getGame().then((res) => {
             setActiveJob(res.activeJob);
             if (res.game && res.html) {
               mountLiveGame(res.game, res.html);
@@ -315,8 +382,9 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
           evaluation: GameEvaluationRecord | null;
         }) => {
           setActiveJob(null);
+          if (mode === 'evolve') setInstruction('');
           const finishedMode = data.mode || mode;
-          if (finishedMode === 'evolve' && liveHtml) {
+          if (finishedMode === 'evolve' && (liveHtml || iframeRef.current)) {
             // Smooth 3-second countdown so the player keeps moving and then seamlessly transitions
             setEvolutionError(null);
             setPendingUpdate({
@@ -335,7 +403,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         },
         onError: (errMsg: string) => {
           setActiveJob(null);
-          if (mode === 'evolve' && liveHtml) {
+          if (mode !== 'generate' && (liveHtml || iframeRef.current)) {
             setEvolutionError(errMsg);
             evolutionRequestedForVersionRef.current = null;
           } else {
@@ -369,18 +437,17 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       });
 
       void api.generateGame(
-        workspaceId,
         {
           model: selectedGameModel || undefined,
-          selectedResourceIds,
+          selectedResourceIds, prompt,
         },
         handleStreamHandlers('generate'),
         controller.signal,
       );
-    }, [agyStatus, handleStreamHandlers, selectedGameModel, selectedResourceIds, workspaceId]);
+    }, [prompt, agyStatus, handleStreamHandlers, selectedGameModel, selectedResourceIds, workspaceId]);
 
     const startEvolve = useCallback(
-      async (reason?: string, checkpointFromEvent?: GameCheckpointState) => {
+      async (reason?: string, checkpointFromEvent?: GameCheckpointState, manual = false) => {
         if (activeJob || !game) return;
         if (agyStatus && !agyStatus.available) {
           setEvolutionError(agyStatus.error || 'Antigravity CLI (agy) hazır değil.');
@@ -408,10 +475,10 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         });
 
         void api.evolveGame(
-          workspaceId,
           {
             model: selectedGameModel || undefined,
             selectedResourceIds,
+            instruction: manual ? instruction : undefined, scope,
             reason: reason || 'Son aşama tamamlandı; oynanış değerlendirilip yeni özellikler ekleniyor.',
             checkpoint,
             playtimeDeltaSeconds: playtimeDeltaSeconds > 0 ? playtimeDeltaSeconds : undefined,
@@ -422,7 +489,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         );
       },
       [
-        activeJob,
+        activeJob, instruction, scope,
         agyStatus,
         game,
         handleStreamHandlers,
@@ -447,7 +514,6 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       });
 
       void api.repairGame(
-        workspaceId,
         {
           runtimeError,
           model: selectedGameModel || undefined,
@@ -492,7 +558,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
 
       // Persist the exact handoff position so a later refresh also preserves it
       void api
-        .sendGameTelemetry(workspaceId, { checkpoint: mergedCheckpoint })
+        .sendGameTelemetry({ checkpoint: mergedCheckpoint })
         .catch(() => {});
 
       setReloadingFade(true);
@@ -524,12 +590,12 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       return () => window.clearTimeout(timer);
     }, [pendingUpdate, countdownPaused, countdownSec, applyPendingUpdate]);
 
-    // Load game state on workspace change; auto-generate if user opened Oyun Modu and none exists
+    // Each game owns its iframe, stream and unsent checkpoint.
     useEffect(() => {
       let cancelled = false;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
-      autoStartedRef.current = false;
+      if (draft) { setLoadingInitial(false); return; }
       evolutionRequestedForVersionRef.current = null;
 
       setLoadingInitial(true);
@@ -544,12 +610,13 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       setRuntimeError(null);
 
       void api
-        .getGame(workspaceId)
+        .getGame()
         .then((res) => {
           if (cancelled) return;
           setLoadingInitial(false);
           if (res.game && res.html) {
             mountLiveGame(res.game, res.html);
+            if (res.game.lastError) setEvolutionError(res.game.lastError);
           } else if (res.game) {
             setGame(res.game);
           }
@@ -559,7 +626,6 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
             const controller = new AbortController();
             streamAbortRef.current = controller;
             void api.attachGameStream(
-              workspaceId,
               handleStreamHandlers(res.activeJob.mode),
               controller.signal,
             );
@@ -577,24 +643,6 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [workspaceId]);
 
-    // Trigger automatic first-time generation as soon as the Oyun Modu tab becomes active
-    useEffect(() => {
-      if (
-        !isActive ||
-        loadingInitial ||
-        game ||
-        liveHtml ||
-        activeJob ||
-        fatalError ||
-        autoStartedRef.current
-      ) {
-        return;
-      }
-      if (agyStatus && !agyStatus.available) return;
-      autoStartedRef.current = true;
-      startGenerate();
-    }, [isActive, loadingInitial, game, liveHtml, activeJob, fatalError, agyStatus, startGenerate]);
-
     // Listen to postMessage events from the sandboxed 3D game iframe
     useEffect(() => {
       const onMessage = (event: MessageEvent) => {
@@ -603,7 +651,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         if (!data || typeof data !== 'object') return;
 
         if (data.type === 'STUDY_GAME_ERROR') {
-          setRuntimeError(String(data.message || '3B oyun çalıştırma hatası'));
+          setRuntimeError(String(data.message || 'Oyun çalıştırma hatası'));
           return;
         }
 
@@ -718,7 +766,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
 
     const handleRollback = async (version: number) => {
       try {
-        const res = await api.rollbackGame(workspaceId, version);
+        const res = await api.rollbackGame(version);
         if (res.game && res.html) {
           evolutionRequestedForVersionRef.current = null;
           setPendingUpdate(null);
@@ -731,22 +779,9 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
       }
     };
 
-    const handleResetAndRegenerate = async () => {
-      setConfirmReset(false);
-      streamAbortRef.current?.abort();
-      await api.resetGame(workspaceId);
-      setGame(null);
-      setLiveHtml(null);
-      setBridgeState(null);
-      setPendingUpdate(null);
-      setCountdownSec(null);
-      autoStartedRef.current = true;
-      startGenerate();
-    };
-
     const handleAbort = async () => {
       streamAbortRef.current?.abort();
-      await api.abortGameJob(workspaceId);
+      await api.abortGameJob();
       setActiveJob(null);
       evolutionRequestedForVersionRef.current = null;
     };
@@ -776,8 +811,12 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
         {/* Top Game Studio Toolbar */}
         <div
           ref={toolbarRef}
-          className="flex flex-nowrap items-center justify-between gap-2 overflow-hidden border-b border-slate-800/90 bg-slate-900/95 px-3 py-2"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/95 px-3 py-2"
         >
+          <button onClick={() => { setLibrary([]); setAction(undefined); void refreshLibrary(); }}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-2 py-1.5 text-xs text-emerald-300 hover:bg-slate-700">
+            <Library size={15} /> Oyunlarım
+          </button>
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35">
               <Gamepad2 className="h-4 w-4" />
@@ -785,7 +824,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <h3 className="truncate text-xs font-bold text-slate-100">
-                  {game?.title || `${workspace.title} — 3B Oyun Modu`}
+                  {game?.title || `${workspace.title} — Oyun Modu`}
                 </h3>
                 {game && (
                   <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
@@ -801,7 +840,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                     ) : (
                       <Home className="h-3 w-3 text-indigo-400" />
                     )}
-                    {envLabel}
+                    {game.design?.genre || envLabel}
                   </span>
                 )}
                 {game && totalStages > 0 && (
@@ -843,8 +882,9 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
               <>
                 <button
                   type="button"
-                  disabled={Boolean(activeJob)}
-                  onClick={() => void startEvolve('Kullanıcı yeni özellik ve bölüm genişletmesi istedi.')}
+                  aria-label="Geliştir"
+                  disabled={Boolean(activeJob || pendingUpdate)}
+                  onClick={() => { setEditing(!editing); setDrawerOpen(false); }}
                   title="Oynanışını analiz ettirip oyuna yeni özellik/bölüm eklet (yeni arka plan ajanı)"
                   className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-500/20 text-xs font-semibold text-emerald-200 ring-1 ring-emerald-500/40 transition hover:bg-emerald-500/30 disabled:opacity-50 ${
                     compactToolbar ? 'p-1.5' : 'px-2.5 py-1.5'
@@ -879,35 +919,6 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
 
-                {confirmReset ? (
-                  <div className="flex items-center gap-1 rounded-lg bg-rose-500/20 px-2 py-1 ring-1 ring-rose-500/40">
-                    <span className="text-[11px] font-medium text-rose-200">Sıfırlansın mı?</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleResetAndRegenerate()}
-                      className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
-                    >
-                      Evet
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmReset(false)}
-                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700"
-                    >
-                      Vazgeç
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={Boolean(activeJob)}
-                    onClick={() => setConfirmReset(true)}
-                    title="Oyunu sıfırla ve baştan oluştur"
-                    className="rounded-lg border border-slate-700/80 bg-slate-800/80 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                )}
               </>
             )}
 
@@ -927,7 +938,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
             <div className="flex min-w-0 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span className="truncate">3B oyun çalıştırma hatası: {runtimeError}</span>
+              <span className="truncate">Oyun çalıştırma hatası: {runtimeError}</span>
             </div>
             <div className="flex items-center gap-2">
               {game && game.availableVersions.length > 1 && (
@@ -1073,7 +1084,7 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                 <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-300">{evolutionError}</p>
                 <button
                   type="button"
-                  onClick={() => void startEvolve('Önceki geliştirme denemesi yinelendi.')}
+                  onClick={() => setEditing(true)}
                   className="mt-1.5 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
                 >
                   Tekrar Dene
@@ -1102,14 +1113,14 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                 <h3 className="text-base font-bold text-white">
                   {loadingInitial
                     ? 'Oyun Modu Yükleniyor...'
-                    : '3B Öğrenme Dünyan Oluşturuluyor...'}
+                    : 'Oyunun oluşturuluyor…'}
                 </h3>
                 <p className="text-xs leading-relaxed text-emerald-200/90">
                   {activeJob?.statusMessage ||
                     'Yeni bir yapay zeka ajanı ders kaynaklarını inceleyip birinci şahıs Three.js oyununu kurguluyor.'}
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Kapalı oda veya açık alan seçimi, 3B fizik düzenekleri ve en temel ilk görevler konuya göre otomatik hazırlanır.
+                  Oyun dünyası, kontroller ve ilk görevler hazırlanıyor.
                 </p>
               </div>
               {activeJob && (
@@ -1132,20 +1143,20 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
 
           {/* 4. Error / Agy Not Ready Empty State */}
           {!liveHtml && !loadingInitial && !activeJob && (
-            <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
-              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/35">
-                <Gamepad2 className="h-8 w-8" />
-              </div>
-              <div className="max-w-md space-y-1.5">
-                <h3 className="text-base font-bold text-white">
-                  {fatalError ? 'Oyun Oluşturulamadı' : '3B Oyun Moduna Hazır'}
-                </h3>
-                <p className="text-xs leading-relaxed text-slate-400">
-                  {fatalError ||
-                    'Ders kaynaklarına göre birinci şahıs Three.js 3B oyunu hemen oluşturup deneyerek öğrenmeye başlayabilirsin.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
+            <div className="flex h-full overflow-y-auto bg-[radial-gradient(ellipse_at_top,#102b38,transparent_70%)] p-5">
+              <div className="m-auto w-full max-w-xl space-y-4">
+                <Gamepad2 className="mx-auto rounded-2xl bg-emerald-400/10 p-3 text-emerald-300 ring-1 ring-emerald-400/25" size={54} />
+                <h3 className="text-center text-xl font-semibold tracking-tight text-white">Nasıl bir oyun oluşturmak istiyorsun?</h3>
+                <textarea aria-label="Oyun fikri" value={prompt} maxLength={6000} onChange={e => setPrompt(e.target.value)}
+                  placeholder="Elektrik devrelerini öğrenmek için bir fabrika yönetim oyunu oluştur. Küçük bir atölyeyle başlayayım. Devreleri doğru kurdukça para kazanıp yeni teknolojilerin kilidini açayım."
+                  className="block min-h-36 w-full rounded-2xl border border-slate-600 bg-slate-900/90 p-4 text-sm leading-6 text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none" />
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(examples).map(([label, text]) => <button key={label} onClick={() => setPrompt(text)}
+                    aria-pressed={prompt === text} className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:border-emerald-400 aria-pressed:border-emerald-400 aria-pressed:text-emerald-300">{label}</button>)}
+                </div>
+                <p className="text-xs leading-5 text-slate-400">Boş bırakırsan ders kaynaklarından birinci şahıs 3B oyun oluşturulur. Ders dışı bir oyun için bunu belirt.</p>
+                {fatalError && <p className="text-xs text-rose-300">{fatalError}</p>}
+                <div className="flex justify-center">
                 {agyStatus && !agyStatus.available ? (
                   <button
                     type="button"
@@ -1160,13 +1171,59 @@ export const GameStudio = forwardRef<GameStudioHandle, GameStudioProps>(
                     onClick={startGenerate}
                     className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400"
                   >
-                    <Sparkles className="h-4 w-4" /> 3B Oyunu Oluştur
+                    <Sparkles className="h-4 w-4" /> Oyunu Oluştur
                   </button>
                 )}
+              </div>
               </div>
             </div>
           )}
 
+          {editing && liveHtml && <aside className="absolute inset-y-0 right-0 z-40 w-80 max-w-full space-y-4 overflow-auto border-l border-slate-700 bg-slate-900 p-5 text-sm text-white shadow-xl">
+            <div className="flex justify-between font-semibold">Oyunu nasıl geliştirelim?<button aria-label="Kapat" onClick={() => setEditing(false)}><X size={16}/></button></div>
+            <textarea aria-label="Geliştirme talimatı" maxLength={4000} value={instruction} onChange={e => setInstruction(e.target.value)}
+              placeholder="Bundan sonra fabrikaya enerji maliyeti ekle…" className="min-h-32 w-full rounded-xl border border-slate-700 bg-slate-950 p-3"/>
+            <div className="flex gap-1">{(['auto','persistent','stage'] as const).map((value,i) =>
+              <button key={value} aria-pressed={scope === value} onClick={() => setScope(value)} className="rounded-lg bg-slate-800 px-2 py-2 text-xs aria-pressed:bg-emerald-800">{['Otomatik','Kalıcı','Tek Bölüm'][i]}</button>)}</div>
+            <p className="text-xs text-slate-400">Boş bırakırsan oyun, oynanışına göre geliştirilir.</p>
+            <button disabled={!!activeJob || !!pendingUpdate} onClick={() => {
+              setEditing(false);
+              void startEvolve('Oynanışı değerlendir ve oyunu genişlet.', undefined, true);
+            }} className="w-full rounded-xl bg-emerald-400 py-2 font-semibold text-slate-950 disabled:opacity-50">Oyunu Geliştir</button>
+            {game?.design?.instructions.map((item,i) => <p className="break-words text-xs text-slate-300" key={i}>{item.stageId ? 'Tek bölüm' : 'Kalıcı'} · {item.text}</p>)}
+          </aside>}
+          {library && <div className="absolute inset-0 z-50 overflow-auto bg-slate-950/95 p-5 text-sm text-white">
+            <div className="mx-auto max-w-xl space-y-3">
+              <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Oyunlarım</h2><button aria-label="Kapat" onClick={() => setLibrary(null)}><X size={18}/></button></div>
+              <button className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 p-3 font-semibold text-slate-950" onClick={async () => {
+                if (liveHtml) await flushTelemetry({ checkpoint: await requestLiveCheckpointFromIframe() || undefined });
+                onSelect();
+              }}><Plus size={16}/> Yeni Oyun Oluştur</button>
+              {libraryError && <p className="text-rose-300">{libraryError}</p>}
+              {!library.length && <p className="text-slate-400">Oluşturduğun oyunlar burada görünecek.</p>}
+              {library.map(g => <div key={g.gameId} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+                <button className="min-w-0 flex-1 text-left" onClick={async () => {
+                  if (g.gameId !== gameId) {
+                    if (liveHtml) await flushTelemetry({ checkpoint: await requestLiveCheckpointFromIframe() || undefined });
+                    onSelect(g.gameId);
+                  } else setLibrary(null);
+                }}>
+                  <strong className="block truncate">{g.title}</strong>
+                  <span className="text-xs text-emerald-300">{g.genre} · v{g.version} · {g.completed}/{g.total} görev {g.busy && '· İşleniyor…'}</span>
+                </button>
+                {!g.busy && <>
+                  <button aria-label="Yeniden adlandır" onClick={() => setAction({ id: g.gameId, title: g.title })}><Pencil size={16}/></button>
+                  <button aria-label="Sil" className="text-rose-300" onClick={() => setAction({ id: g.gameId })}><Trash2 size={16}/></button>
+                </>}
+                {action?.id === g.gameId && <div className="flex w-full flex-wrap items-center gap-2 text-xs">
+                  {action.title === undefined ? 'Bu oyun tüm kayıtlarıyla silinsin mi?' :
+                    <input className="min-w-0 flex-1 rounded bg-slate-800 p-2" aria-label="Oyun adı" maxLength={100} value={action.title} onChange={e => setAction({ ...action, title: e.target.value })}/>}
+                  <button disabled={action.title?.trim() === ''} className="rounded bg-slate-700 p-2" onClick={() => void saveAction()}>{action.title === undefined ? 'Evet, sil' : 'Kaydet'}</button>
+                  <button onClick={() => setAction(undefined)}>Vazgeç</button>
+                </div>}
+              </div>)}
+            </div>
+          </div>}
           {/* 5. Progress & AI Agent Evaluation Drawer */}
           {drawerOpen && game && (
             <aside className="absolute top-0 right-0 bottom-0 z-40 flex w-80 max-w-full flex-col border-l border-slate-800 bg-slate-900/95 shadow-2xl backdrop-blur-md">

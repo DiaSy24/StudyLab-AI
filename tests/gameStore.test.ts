@@ -142,6 +142,7 @@ describe('GameStore', () => {
     // Rollback to v1
     const rolled = await gameStore.rollbackVersion(workspaceId, 1);
     expect(rolled?.version).toBe(1);
+    expect(rolled?.stages).toHaveLength(1);
     expect(await gameStore.getGameHtml(workspaceId)).toBe(SAMPLE_HTML_V1);
   });
 });

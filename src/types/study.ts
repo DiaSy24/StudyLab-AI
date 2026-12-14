@@ -338,7 +338,28 @@ export interface GameEvaluationRecord {
   durationSeconds?: number;
 }
 
+export type GameScope = 'auto' | 'persistent' | 'stage';
+export interface GameDesign {
+  prompt: string;
+  genre: string;
+  independent: boolean;
+  selectedResourceIds: string[];
+  instructions: { text: string; stageId?: string }[];
+}
+export interface GameSummary {
+  gameId: string;
+  title: string;
+  genre: string;
+  version: number;
+  completed: number;
+  total: number;
+  busy: boolean;
+}
 export interface GameManifest {
+  genre?: string;
+  independent?: boolean;
+  scope?: GameScope;
+  stageId?: string;
   title: string;
   environmentType: GameEnvironmentType;
   environmentSummary: string;
@@ -357,6 +378,9 @@ export interface GameManifest {
 }
 
 export interface GameProjectState {
+  gameId?: string;
+  customTitle?: string;
+  design?: GameDesign;
   workspaceId: string;
   version: number;
   availableVersions: number[];

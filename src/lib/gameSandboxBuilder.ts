@@ -3,6 +3,7 @@ import type { GameCheckpointState, GameStageInfo } from '../types/study';
 export interface GameInitialBridgeState {
   version: number;
   isEvolutionReload: boolean;
+  customControls?: boolean;
   evolutionSummary?: string;
   addedFeatures?: string[];
   checkpoint: GameCheckpointState;
@@ -294,7 +295,7 @@ export function buildGameSandboxedDocument(
       var title = g.stageTitle || 'Aktif Görev';
       var obj = g.objective || '';
       var hint = g.hint || '';
-      var ctrl = g.controlsHint || 'WASD: Yürü • Fare: Bak (Tıkla kilitle / ESC bırak) • E: Etkileşim • Boşluk: Zıpla';
+      var ctrl = g.controlsHint || (INITIAL_STATE.customControls ? '' : 'WASD: Yürü • Fare: Bak (Tıkla kilitle / ESC bırak) • E: Etkileşim • Boşluk: Zıpla');
       var prog = g.progressText || (manifestStageIds.length > 0 ? (completedSet.size + '/' + manifestStageIds.length) : '');
       guidanceEl.innerHTML =
         '<div class="sg-head"><span class="sg-title">' + escapeText(title) + '</span>' +
@@ -302,7 +303,7 @@ export function buildGameSandboxedDocument(
         '</div>' +
         (obj ? '<div class="sg-obj">' + escapeText(obj) + '</div>' : '') +
         (hint ? '<div class="sg-hint">💡 ' + escapeText(hint) + '</div>' : '') +
-        '<div class="sg-ctrl">' + escapeText(ctrl) + '</div>';
+        (ctrl ? '<div class="sg-ctrl">' + escapeText(ctrl) + '</div>' : '');
       guidanceEl.style.display = 'block';
     },
 
@@ -391,7 +392,10 @@ export function buildGameSandboxedDocument(
 })();
 </script>`;
 
-  const baseStyle = `<style>html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#0b1120;}</style>`;
+  // DOM games may be taller than the stage. Keep their controls reachable on short screens.
+  const baseStyle = initialState.customControls
+    ? '<style>html,body{width:100%;min-height:100vh;margin:0;background:#0b1120;box-sizing:border-box}</style>'
+    : '<style>html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#0b1120;}</style>';
   const trimmed = rawHtml.trim();
   const hasHtmlTag = /<html[\s>]/i.test(trimmed);
   let doc = hasHtmlTag

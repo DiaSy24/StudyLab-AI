@@ -611,185 +611,200 @@ export const api = {
     }
   },
 
-  // --- 3D Adaptive Game Mode API ---
-  getGame(workspaceId: string): Promise<GameFetchResponse> {
-    return jsonFetch<GameFetchResponse>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/game`,
+  listGames(workspaceId: string) {
+    return jsonFetch<{ games: import('../types/study').GameSummary[] }>(
+      '/api/workspaces/' + encodeURIComponent(workspaceId) + '/games',
     );
   },
-
-  sendGameTelemetry(
-    workspaceId: string,
-    payload: {
-      playtimeDeltaSeconds?: number;
-      completedStageIds?: string[];
-      checkpoint?: Partial<GameCheckpointState>;
-      events?: Array<
-        Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
-      >;
-    },
-  ): Promise<{ game: GameProjectState }> {
-    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/telemetry`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  },
-
-  abortGameJob(workspaceId: string): Promise<{ aborted: boolean }> {
-    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/abort`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-  },
-
-  rollbackGame(
-    workspaceId: string,
-    version: number,
-  ): Promise<{ game: GameProjectState; html: string | null }> {
-    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game/rollback`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version }),
-    });
-  },
-
-  resetGame(workspaceId: string): Promise<{ ok: boolean }> {
-    return jsonFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/game`, {
-      method: 'DELETE',
-    });
-  },
-
-  async generateGame(
-    workspaceId: string,
-    payload: { model?: string | null; selectedResourceIds?: string[] },
-    handlers: GameStreamHandlers,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    try {
-      const res = await fetch(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/generate`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal,
-        },
-      );
-      if (!res.ok) {
-        let msg = `Oyun üretimi başlatılamadı (${res.status})`;
-        try {
-          const body = await res.json();
-          if (body?.error) msg = body.error;
-        } catch {
-          // ignore
-        }
-        handlers.onError?.(msg);
-        return;
-      }
-      await consumeGameSseStream(res, handlers);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      handlers.onError?.(err instanceof Error ? err.message : 'Oyun üretim akışı kesildi.');
-    }
-  },
-
-  async evolveGame(
-    workspaceId: string,
-    payload: {
-      model?: string | null;
-      selectedResourceIds?: string[];
-      reason?: string;
-      checkpoint?: Partial<GameCheckpointState>;
-      playtimeDeltaSeconds?: number;
-      events?: Array<
-        Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
-      >;
-    },
-    handlers: GameStreamHandlers,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    try {
-      const res = await fetch(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/evolve`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal,
-        },
-      );
-      if (!res.ok) {
-        let msg = `Oyun geliştirme başlatılamadı (${res.status})`;
-        try {
-          const body = await res.json();
-          if (body?.error) msg = body.error;
-        } catch {
-          // ignore
-        }
-        handlers.onError?.(msg);
-        return;
-      }
-      await consumeGameSseStream(res, handlers);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      handlers.onError?.(err instanceof Error ? err.message : 'Oyun geliştirme akışı kesildi.');
-    }
-  },
-
-  async repairGame(
-    workspaceId: string,
-    payload: { runtimeError: string; model?: string | null },
-    handlers: GameStreamHandlers,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    try {
-      const res = await fetch(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/repair`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal,
-        },
-      );
-      if (!res.ok) {
-        let msg = `Oyun onarımı başlatılamadı (${res.status})`;
-        try {
-          const body = await res.json();
-          if (body?.error) msg = body.error;
-        } catch {
-          // ignore
-        }
-        handlers.onError?.(msg);
-        return;
-      }
-      await consumeGameSseStream(res, handlers);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      handlers.onError?.(err instanceof Error ? err.message : 'Oyun onarım akışı kesildi.');
-    }
-  },
-
-  async attachGameStream(
-    workspaceId: string,
-    handlers: GameStreamHandlers,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    try {
-      const res = await fetch(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/game/stream`,
-        {
-          method: 'GET',
-          headers: { Accept: 'text/event-stream' },
-          signal,
-        },
-      );
-      if (!res.ok) return;
-      await consumeGameSseStream(res, handlers);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      handlers.onError?.(err instanceof Error ? err.message : 'Oyun akışına bağlanılamadı.');
-    }
-  },
 };
+
+export function gameApi(id: string, gameId: string) {
+  const collection = '/api/workspaces/' + encodeURIComponent(id) + '/games';
+  const url = collection + '/' + encodeURIComponent(gameId);
+  return {
+    rename(title: string) {
+      return jsonFetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+    },
+    // --- 3D Adaptive Game Mode API ---
+    getGame(): Promise<GameFetchResponse> {
+      return jsonFetch<GameFetchResponse>(
+        `${url}`,
+      );
+    },
+
+    sendGameTelemetry(
+      payload: {
+        playtimeDeltaSeconds?: number;
+        completedStageIds?: string[];
+        checkpoint?: Partial<GameCheckpointState>;
+        events?: Array<
+          Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+        >;
+      },
+    ): Promise<{ game: GameProjectState }> {
+      return jsonFetch(`${url}/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    },
+
+    abortGameJob(): Promise<{ aborted: boolean }> {
+      return jsonFetch(`${url}/abort`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+
+    rollbackGame(
+      version: number,
+    ): Promise<{ game: GameProjectState; html: string | null }> {
+      return jsonFetch(`${url}/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version }),
+      });
+    },
+
+    resetGame(): Promise<{ ok: boolean }> {
+      return jsonFetch(`${url}`, {
+        method: 'DELETE',
+      });
+    },
+
+    async generateGame(
+      payload: { model?: string | null; selectedResourceIds?: string[]; prompt: string },
+      handlers: GameStreamHandlers,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      try {
+        const res = await fetch(
+          collection,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...payload, gameId }),
+            signal,
+          },
+        );
+        if (!res.ok) {
+          let msg = `Oyun üretimi başlatılamadı (${res.status})`;
+          try {
+            const body = await res.json();
+            if (body?.error) msg = body.error;
+          } catch {
+            // ignore
+          }
+          handlers.onError?.(msg);
+          return;
+        }
+        await consumeGameSseStream(res, handlers);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        handlers.onError?.(err instanceof Error ? err.message : 'Oyun üretim akışı kesildi.');
+      }
+    },
+
+    async evolveGame(
+      payload: {
+        model?: string | null;
+        selectedResourceIds?: string[];
+        reason?: string;
+        instruction?: string;
+        scope?: import('../types/study').GameScope;
+        checkpoint?: Partial<GameCheckpointState>;
+        playtimeDeltaSeconds?: number;
+        events?: Array<
+          Omit<GameTelemetryEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+        >;
+      },
+      handlers: GameStreamHandlers,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      try {
+        const res = await fetch(
+          `${url}/evolve`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal,
+          },
+        );
+        if (!res.ok) {
+          let msg = `Oyun geliştirme başlatılamadı (${res.status})`;
+          try {
+            const body = await res.json();
+            if (body?.error) msg = body.error;
+          } catch {
+            // ignore
+          }
+          handlers.onError?.(msg);
+          return;
+        }
+        await consumeGameSseStream(res, handlers);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        handlers.onError?.(err instanceof Error ? err.message : 'Oyun geliştirme akışı kesildi.');
+      }
+    },
+
+    async repairGame(
+      payload: { runtimeError: string; model?: string | null },
+      handlers: GameStreamHandlers,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      try {
+        const res = await fetch(
+          `${url}/repair`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal,
+          },
+        );
+        if (!res.ok) {
+          let msg = `Oyun onarımı başlatılamadı (${res.status})`;
+          try {
+            const body = await res.json();
+            if (body?.error) msg = body.error;
+          } catch {
+            // ignore
+          }
+          handlers.onError?.(msg);
+          return;
+        }
+        await consumeGameSseStream(res, handlers);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        handlers.onError?.(err instanceof Error ? err.message : 'Oyun onarım akışı kesildi.');
+      }
+    },
+
+    async attachGameStream(
+      handlers: GameStreamHandlers,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      try {
+        const res = await fetch(
+          `${url}/stream`,
+          {
+            method: 'GET',
+            headers: { Accept: 'text/event-stream' },
+            signal,
+          },
+        );
+        if (!res.ok) return;
+        await consumeGameSseStream(res, handlers);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        handlers.onError?.(err instanceof Error ? err.message : 'Oyun akışına bağlanılamadı.');
+      }
+    },
+  };
+}
