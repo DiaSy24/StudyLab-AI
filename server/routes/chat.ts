@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { Router, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
@@ -287,15 +286,11 @@ export function createChatRouter(store: WorkspaceStore): Router {
     const selectedSet = new Set(payload.selectedResourceIds || []);
     const selectedResources = allResources.filter((r) => selectedSet.has(r.id));
     const workspaceDir = store.getWorkspaceDir(workspaceId);
-    const extraDirs = selectedResources
-      .filter((r) => r.source === 'local' && r.localPath)
-      .map((r) => (r.category === 'folder' ? r.localPath! : path.dirname(r.localPath!)));
 
     const isWarm = hasWarmSession(turnKey, {
       workspaceDir,
       conversationId: session.agyConversationId,
       model,
-      extraDirs,
     });
     const initialStatus = isWarm ? 'Mesaj Gemini’ye iletiliyor...' : 'Kaynaklar hazırlanıyor...';
 
@@ -372,7 +367,6 @@ export function createChatRouter(store: WorkspaceStore): Router {
           prompt,
           conversationId: session.agyConversationId,
           model,
-          extraDirs,
           onEvent: (ev) => {
             if (ev.type === 'delta' && ev.text) {
               activeTurnManager.appendDelta(workspaceId, ev.text, sessionId);

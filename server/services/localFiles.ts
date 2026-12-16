@@ -31,11 +31,12 @@ const DOCUMENT_EXTENSIONS = new Set([
   'mp4', 'webm', 'ogv', 'mov', 'm4v', 'mkv',
 ]);
 
-/** Directories skipped when listing a linked folder (build output, dependencies, VCS metadata). */
+/** Directories skipped when listing a linked folder (build output, dependencies, VCS & agent metadata). */
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', '.vs', '__pycache__', '.gradle',
   'target', 'build', 'dist', 'out', '.next', '.nuxt', 'venv', '.venv', 'env', '.mypy_cache',
   '.pytest_cache', '.dart_tool', 'Pods', 'DerivedData', 'obj', '.cache', 'coverage',
+  '.agents', '.agent', '_agents', '_agent',
 ]);
 
 export const MAX_TREE_ENTRIES = 3000;

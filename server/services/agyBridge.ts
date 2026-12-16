@@ -11,7 +11,11 @@ import type {
   StudyResource,
   Workspace,
 } from '../../src/types/study.js';
-import { agySessionPool, ensureAgyIsolationBoundary } from './agySessionPool.js';
+import {
+  agySessionPool,
+  buildAgyOneShotArgs,
+  ensureAgyIsolationBoundary,
+} from './agySessionPool.js';
 import {
   classifyModelsFailure,
   clearAgyBinaryCache,
@@ -39,8 +43,6 @@ export interface RunAgyOptions {
   prompt: string;
   conversationId?: string;
   model?: string;
-  /** Extra directories agy may read (e.g. folders linked from the user's computer). */
-  extraDirs?: string[];
   onEvent: (event: AgyStreamEvent) => void;
 }
 
@@ -55,7 +57,6 @@ export interface WarmAgyOptions {
   workspaceDir: string;
   conversationId?: string;
   model?: string;
-  extraDirs?: string[];
 }
 
 const activeFallbackProcesses = new Map<string, ChildProcess>();
@@ -799,7 +800,6 @@ export function hasWarmSession(turnKey: string, opts: WarmAgyOptions): boolean {
     workspaceDir: opts.workspaceDir,
     conversationId: opts.conversationId,
     model: opts.model,
-    extraDirs: opts.extraDirs,
   });
 }
 
@@ -811,7 +811,6 @@ export async function warmAgySession(turnKey: string, opts: WarmAgyOptions): Pro
       workspaceDir: opts.workspaceDir,
       conversationId: opts.conversationId,
       model: opts.model,
-      extraDirs: opts.extraDirs,
     });
   } catch {
     // Background pre-warm is best-effort; errors will be surfaced on an actual chat turn
@@ -856,26 +855,11 @@ export function abortWorkspaceTurn(turnKey: string): boolean {
 async function runAgyOneShot(turnKey: string, options: RunAgyOptions): Promise<RunAgyResult> {
   await ensureAgyIsolationBoundary(options.workspaceDir);
   const bin = resolveAgyBinary();
-  const args: string[] = [
-    '-p',
-    options.prompt,
-    '--output-format',
-    'stream-json',
-    '--disable-slash-commands',
-    '--add-dir',
-    options.workspaceDir,
-  ];
-
-  for (const dir of new Set(options.extraDirs || [])) {
-    if (dir && dir !== options.workspaceDir) args.push('--add-dir', dir);
-  }
-
-  if (options.conversationId) {
-    args.push('--conversation', options.conversationId);
-  }
-  if (options.model) {
-    args.push('--model', options.model);
-  }
+  const args = buildAgyOneShotArgs(options.prompt, {
+    workspaceDir: options.workspaceDir,
+    conversationId: options.conversationId,
+    model: options.model,
+  });
 
   const startedAt = Date.now();
 
@@ -1028,7 +1012,6 @@ export async function runAgyTurn(
       prompt: options.prompt,
       conversationId: options.conversationId,
       model: options.model,
-      extraDirs: options.extraDirs,
       parseLine: parseAgyStreamLine,
       onEvent: (ev) => {
         if (ev.type === 'delta') receivedAnyDelta = true;

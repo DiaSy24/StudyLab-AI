@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
@@ -69,22 +68,17 @@ export function createWorkspacesRouter(store: WorkspaceStore): Router {
     try {
       const agyStatus = getCachedAgyStatus() ?? (await checkAgyStatus());
       if (!agyStatus.available) return;
-      const [ws, session, resources, prefs] = await Promise.all([
+      const [ws, session, prefs] = await Promise.all([
         store.getWorkspace(wsId),
         store.getSession(wsId, sessionId, channel),
-        store.listResources(wsId),
         store.getPreferences(),
       ]);
       if (!ws || !session) return;
       const isQuick = session.channel === 'quick' || channel === 'quick';
-      const extraDirs = resources
-        .filter((r) => r.source === 'local' && r.localPath)
-        .map((r) => (r.category === 'folder' ? r.localPath! : path.dirname(r.localPath!)));
       await warmAgySession(makeTurnKey(wsId, session.id), {
         workspaceDir: store.getWorkspaceDir(wsId),
         conversationId: session.agyConversationId,
         model: isQuick ? (ws.quickModel ?? prefs.lastQuickModel) : (ws.model ?? prefs.lastModel),
-        extraDirs,
       });
     } catch {
       // Best-effort pre-warm; never fail HTTP requests

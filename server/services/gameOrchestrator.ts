@@ -1,5 +1,4 @@
 import type { GameDesign, GameScope } from '../../src/types/study.js';
-import path from 'node:path';
 import type { Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import type {
@@ -28,7 +27,6 @@ export type FreshGameAgentRunner = (
     workspaceDir: string;
     prompt: string;
     model?: string;
-    extraDirs?: string[];
     onEvent: (event: AgyStreamEvent) => void;
   },
 ) => Promise<RunAgyResult>;
@@ -257,7 +255,6 @@ export class GameOrchestrator {
           workspaceDir: options.workspaceDir,
           prompt: options.prompt,
           model: options.model,
-          extraDirs: options.extraDirs,
           onEvent: options.onEvent,
         }));
   }
@@ -344,12 +341,6 @@ export class GameOrchestrator {
       if (filtered.length > 0) return filtered;
     }
     return allResources;
-  }
-
-  private collectExtraDirs(resources: StudyResource[]): string[] {
-    return resources
-      .filter((r) => r.source === 'local' && r.localPath)
-      .map((r) => (r.category === 'folder' ? r.localPath! : path.dirname(r.localPath!)));
   }
 
   private humanizeGameStatus(mode: GameJobMode, ev: AgyStreamEvent): string | null {
@@ -492,7 +483,6 @@ export class GameOrchestrator {
       };
       const flexible = Boolean(initial || params.instruction || design.instructions.length || design.genre !== '3B Keşif');
       const workspaceDir = this.workspaceStore.getWorkspaceDir(workspaceId);
-      const extraDirs = this.collectExtraDirs(resources);
 
       const prefs = await this.workspaceStore.getPreferences();
       const resolvedModel =
@@ -551,7 +541,6 @@ export class GameOrchestrator {
         workspaceDir,
         prompt,
         model: resolvedModel,
-        extraDirs,
         onEvent: (ev) => {
           if (ev.type === 'delta' && ev.text) {
             streamedChars += ev.text.length;

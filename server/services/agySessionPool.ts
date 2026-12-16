@@ -16,7 +16,12 @@ export interface WarmSessionConfig {
   workspaceDir: string;
   conversationId?: string;
   model?: string;
-  extraDirs?: string[];
+}
+
+export interface AgyArgOptions {
+  workspaceDir: string;
+  conversationId?: string;
+  model?: string;
 }
 
 export interface PoolTurnOptions extends WarmSessionConfig {
@@ -88,27 +93,29 @@ export async function ensureAgyIsolationBoundary(workspaceDir: string): Promise<
 }
 
 function buildConfigKey(cfg: WarmSessionConfig): string {
-  const extra = Array.from(new Set((cfg.extraDirs || []).filter((d) => d && d !== cfg.workspaceDir)))
-    .sort()
-    .join('\0');
-  return [cfg.binary, path.resolve(cfg.workspaceDir), cfg.model || '', extra].join('|');
+  return [cfg.binary, path.resolve(cfg.workspaceDir), cfg.model || ''].join('|');
 }
 
-function buildPersistentArgs(cfg: WarmSessionConfig): string[] {
+/**
+ * Shared isolated `agy` CLI flags used by both persistent pool sessions and
+ * one-shot invocations.
+ *
+ * IMPORTANT: Only `workspaceDir` is passed to `--add-dir`. Linked user project
+ * folders are NEVER passed via `--add-dir` because `agy` runs Customization
+ * Discovery on every `--add-dir` root (and its parent chain up to `.git`),
+ * which would load unrelated `.agents/plugins/*`, `hooks.json` (e.g. stale
+ * RemotePlay `PreToolUse` deny hooks), MCP servers, and `AGENTS.md` rules from
+ * those projects. `agy` can already read external linked files by absolute path
+ * without `--add-dir`.
+ */
+export function buildAgyBaseArgs(cfg: AgyArgOptions): string[] {
   const args: string[] = [
-    '--input-format',
-    'stream-json',
     '--output-format',
     'stream-json',
     '--disable-slash-commands',
     '--add-dir',
     cfg.workspaceDir,
   ];
-  for (const dir of new Set(cfg.extraDirs || [])) {
-    if (dir && dir !== cfg.workspaceDir) {
-      args.push('--add-dir', dir);
-    }
-  }
   if (cfg.conversationId) {
     args.push('--conversation', cfg.conversationId);
   }
@@ -116,6 +123,14 @@ function buildPersistentArgs(cfg: WarmSessionConfig): string[] {
     args.push('--model', cfg.model);
   }
   return args;
+}
+
+export function buildAgyPersistentArgs(cfg: AgyArgOptions): string[] {
+  return ['--input-format', 'stream-json', ...buildAgyBaseArgs(cfg)];
+}
+
+export function buildAgyOneShotArgs(prompt: string, cfg: AgyArgOptions): string[] {
+  return ['-p', prompt, ...buildAgyBaseArgs(cfg)];
 }
 
 export type SpawnProcessFn = (
@@ -229,7 +244,7 @@ export class AgySessionPool {
       this.disposeEntry(existing, false);
     }
 
-    const args = buildPersistentArgs(cfg);
+    const args = buildAgyPersistentArgs(cfg);
     const child = this.spawnFn(cfg.binary, args, {
       cwd: cfg.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],

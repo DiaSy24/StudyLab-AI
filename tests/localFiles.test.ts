@@ -22,12 +22,20 @@ describe('code files & linked local resources', () => {
     projectDir = path.join(base, 'MyProject');
     await fs.mkdir(path.join(projectDir, 'src', 'app'), { recursive: true });
     await fs.mkdir(path.join(projectDir, 'node_modules', 'dep'), { recursive: true });
+    await fs.mkdir(path.join(projectDir, '.agents', 'plugins', 'rp-coder'), { recursive: true });
+    await fs.mkdir(path.join(projectDir, '.agent'), { recursive: true });
+    await fs.mkdir(path.join(projectDir, '_agents'), { recursive: true });
+    await fs.mkdir(path.join(projectDir, '_agent'), { recursive: true });
     await fs.writeFile(
       path.join(projectDir, 'src', 'app', 'Main.java'),
       'public class Main { public static void main(String[] a) { System.out.println("Merhaba"); } }',
     );
     await fs.writeFile(path.join(projectDir, 'README.md'), '# Proje');
     await fs.writeFile(path.join(projectDir, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;');
+    await fs.writeFile(path.join(projectDir, '.agents', 'plugins', 'rp-coder', 'auth.txt'), 'secret-token');
+    await fs.writeFile(path.join(projectDir, '.agent', 'rules.md'), '# internal');
+    await fs.writeFile(path.join(projectDir, '_agents', 'hook.json'), '{}');
+    await fs.writeFile(path.join(projectDir, '_agent', 'info.txt'), 'internal');
     outsideFile = path.join(base, 'secret.txt');
     await fs.writeFile(outsideFile, 'gizli');
 
@@ -79,6 +87,7 @@ describe('code files & linked local resources', () => {
     expect(paths).toContain('src/app/Main.java');
     expect(paths).toContain('README.md');
     expect(paths.some((p: string) => p.startsWith('node_modules'))).toBe(false);
+    expect(paths.some((p: string) => p.startsWith('.agents') || p.startsWith('.agent') || p.startsWith('_agents') || p.startsWith('_agent'))).toBe(false);
 
     const file = await request(app)
       .get(`/api/workspaces/${wsId}/linked/${res.id}/file`)
@@ -160,6 +169,10 @@ describe('code files & linked local resources', () => {
     const listing = await fs.readFile(path.join(workspaceDir, '.linked-tree-res-folder.txt'), 'utf-8');
     expect(listing).toContain('src/app/Main.java');
     expect(listing).not.toContain('node_modules');
+    expect(listing).not.toContain('.agents');
+    expect(listing).not.toContain('.agent');
+    expect(listing).not.toContain('_agents');
+    expect(listing).not.toContain('_agent');
     await fs.rm(workspaceDir, { recursive: true, force: true });
   });
 });

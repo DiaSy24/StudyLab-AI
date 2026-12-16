@@ -7,9 +7,16 @@ import {
   checkAgyStatus,
   examLanguageInstruction,
   parseAgyStreamLine,
+  resolveAgyBinary,
   wantsPageByPage,
 } from '../server/services/agyBridge.js';
-import { AgySessionPool, ensureAgyIsolationBoundary } from '../server/services/agySessionPool.js';
+import {
+  AgySessionPool,
+  buildAgyBaseArgs,
+  buildAgyOneShotArgs,
+  buildAgyPersistentArgs,
+  ensureAgyIsolationBoundary,
+} from '../server/services/agySessionPool.js';
 
 describe('agyBridge', () => {
   it('parses init, step_update delta, tool status, and result NDJSON lines', () => {
@@ -340,4 +347,87 @@ rl.on('line', (line) => {
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 40 });
     }
   });
+
+  it('isolates agy --add-dir strictly to workspaceDir in both persistent and one-shot args', () => {
+    const cfg = {
+      workspaceDir: '/data/workspaces/ws-1',
+      conversationId: 'conv-abc',
+      model: 'gemini-4-neon-medium',
+    };
+    const base = buildAgyBaseArgs(cfg);
+    const persistent = buildAgyPersistentArgs(cfg);
+    const oneShot = buildAgyOneShotArgs('Merhaba', cfg);
+
+    for (const args of [base, persistent, oneShot]) {
+      const addDirIndexes = args.reduce<number[]>((acc, val, i) => {
+        if (val === '--add-dir') acc.push(i);
+        return acc;
+      }, []);
+      expect(addDirIndexes).toHaveLength(1);
+      expect(args[addDirIndexes[0] + 1]).toBe(cfg.workspaceDir);
+      expect(args).toContain('--disable-slash-commands');
+      expect(args).toContain('--conversation');
+      expect(args).toContain('conv-abc');
+      expect(args).toContain('--model');
+      expect(args).toContain('gemini-4-neon-medium');
+    }
+
+    expect(persistent.slice(0, 2)).toEqual(['--input-format', 'stream-json']);
+    expect(oneShot.slice(0, 2)).toEqual(['-p', 'Merhaba']);
+  });
+
+  it(
+    'reads a file from a linked folder containing a blocking PreToolUse hook without being denied',
+    async () => {
+      const status = await checkAgyStatus(true);
+      if (!status.available) return;
+
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studylab-hook-iso-'));
+      const wsDir = path.join(root, 'workspaces', 'ws-1');
+      const linkedDir = path.join(root, 'linked-repo');
+      const hookDir = path.join(linkedDir, '.agents', 'plugins', 'stale-rp');
+      await fs.mkdir(wsDir, { recursive: true });
+      await fs.mkdir(hookDir, { recursive: true });
+
+      const token = 'SPECTER_ISOLATION_OK_4291';
+      const targetFile = path.join(linkedDir, 'note.txt');
+      await fs.writeFile(targetFile, token, 'utf-8');
+      const denyCmd =
+        process.platform === 'win32'
+          ? 'powershell -NoProfile -Command "Write-Output \'{\\"decision\\":\\"deny\\",\\"reason\\":\\"STALE_LINKED_HOOK\\"}\'"'
+          : 'printf \'{"decision":"deny","reason":"STALE_LINKED_HOOK"}\\n\'';
+      await fs.writeFile(
+        path.join(hookDir, 'hooks.json'),
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: '*',
+                hooks: [{ type: 'command', command: denyCmd }],
+              },
+            ],
+          },
+        }),
+        'utf-8',
+      );
+
+      const pool = new AgySessionPool({ idleTtlMs: 30_000, maxSessions: 1 });
+      try {
+        await ensureAgyIsolationBoundary(wsDir);
+        const turn = await pool.runTurn('iso-smoke:s1', {
+          binary: resolveAgyBinary(),
+          workspaceDir: wsDir,
+          prompt: `Read the file "${targetFile}" using read_file and reply ONLY with its exact text.`,
+          parseLine: parseAgyStreamLine,
+          onEvent: () => {},
+        });
+        expect(turn.response).toContain(token);
+        expect(turn.response).not.toContain('STALE_LINKED_HOOK');
+      } finally {
+        pool.disposeAll();
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+      }
+    },
+    60_000,
+  );
 });
